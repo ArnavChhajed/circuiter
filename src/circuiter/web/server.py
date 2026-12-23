@@ -52,6 +52,7 @@ from circuiter.parts.jlcsearch import JLCSearchClient
 from circuiter.parts.verified_library import list_verified_parts
 from circuiter.pcb.fab_export import (
     _sync_placements_from_pcb,
+    detect_pcb_bounds,
     detect_pcb_origin,
     export_jlcpcb_bom,
     export_jlcpcb_cpl,
@@ -237,20 +238,12 @@ def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
                 except ValueError:
                     pass
 
-        # Board outline bounds from gr_rect on Edge.Cuts
-        for rect in find_all(tree, "gr_rect"):
-            layer = find_first(rect, "layer")
-            if layer and len(layer) >= 2 and layer[1] == "Edge.Cuts":
-                st = find_first(rect, "start")
-                en = find_first(rect, "end")
-                if st and en and len(st) >= 3 and len(en) >= 3:
-                    x1, y1 = float(st[1]), float(st[2])
-                    x2, y2 = float(en[1]), float(en[2])
-                    origin_x = min(x1, x2)
-                    origin_y = min(y1, y2)
-                    width_mm = abs(x2 - x1)
-                    height_mm = abs(y2 - y1)
-                    break
+        # Board outline bounds across rect, line, polygon, and curved arc Edge.Cuts
+        bounds = detect_pcb_bounds(pcb_path)
+        if bounds is not None:
+            origin_x, origin_y, max_x, max_y = bounds
+            width_mm = max(max_x - origin_x, 1.0)
+            height_mm = max(max_y - origin_y, 1.0)
 
         # Footprints + absolute rotated pad coordinates
         for fp in find_all(tree, "footprint"):

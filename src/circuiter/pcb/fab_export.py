@@ -47,23 +47,71 @@ def _csv_safe(value: str) -> str:
     return value
 
 
-def detect_pcb_origin(pcb_path: str | Path) -> tuple[float, float]:
-    """Detect the top-left (min_x, min_y) Edge.Cuts board origin from `.kicad_pcb`."""
+def _arc_bounds(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+) -> tuple[list[float], list[float]]:
+    """Compute x/y sample points including cardinal axis extrema along a 3-point KiCad `gr_arc`."""
+    import math
+
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = p3
+    xs = [x1, x2, x3]
+    ys = [y1, y2, y3]
+    d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+    if abs(d) < 1e-9:
+        return xs, ys
+    ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / d
+    uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / d
+    r = math.hypot(x1 - ux, y1 - uy)
+
+    def _norm(a: float) -> float:
+        return a % (2.0 * math.pi)
+
+    a1 = _norm(math.atan2(y1 - uy, x1 - ux))
+    a2 = _norm(math.atan2(y2 - uy, x2 - ux))
+    a3 = _norm(math.atan2(y3 - uy, x3 - ux))
+    ccw_span = _norm(a3 - a1)
+    ccw_mid = _norm(a2 - a1)
+    is_ccw = ccw_mid <= ccw_span + 1e-9
+
+    for ang, px, py in (
+        (0.0, ux + r, uy),
+        (math.pi / 2.0, ux, uy + r),
+        (math.pi, ux - r, uy),
+        (1.5 * math.pi, ux, uy - r),
+    ):
+        if is_ccw:
+            if _norm(ang - a1) <= ccw_span + 1e-9:
+                xs.append(px)
+                ys.append(py)
+        else:
+            cw_span = _norm(a1 - a3)
+            if _norm(a1 - ang) <= cw_span + 1e-9:
+                xs.append(px)
+                ys.append(py)
+    return xs, ys
+
+
+def detect_pcb_bounds(pcb_path: str | Path) -> Optional[tuple[float, float, float, float]]:
+    """Return `(min_x, min_y, max_x, max_y)` of the `Edge.Cuts` outline in `.kicad_pcb`, or None."""
     p = Path(pcb_path)
     if not p.exists():
-        return (BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM)
+        return None
     tree = parse_sexpr(p.read_text(encoding="utf-8"))
     if not isinstance(tree, list):
-        return (BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM)
+        return None
 
     xs: list[float] = []
     ys: list[float] = []
-    for tag in ("gr_rect", "gr_line", "gr_arc"):
+    for tag in ("gr_rect", "gr_line"):
         for node in find_children(tree, tag):
             layer = find_child(node, "layer")
             if not (layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts"):
                 continue
-            for pt_tag in ("start", "mid", "end"):
+            for pt_tag in ("start", "end"):
                 pt = find_child(node, pt_tag)
                 if pt and len(pt) >= 3:
                     try:
@@ -71,6 +119,24 @@ def detect_pcb_origin(pcb_path: str | Path) -> tuple[float, float]:
                         ys.append(float(pt[2]))
                     except ValueError:
                         pass
+    for node in find_children(tree, "gr_arc"):
+        layer = find_child(node, "layer")
+        if not (layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts"):
+            continue
+        st = find_child(node, "start")
+        md = find_child(node, "mid")
+        en = find_child(node, "end")
+        if st and md and en and len(st) >= 3 and len(md) >= 3 and len(en) >= 3:
+            try:
+                axs, ays = _arc_bounds(
+                    (float(st[1]), float(st[2])),
+                    (float(md[1]), float(md[2])),
+                    (float(en[1]), float(en[2])),
+                )
+                xs.extend(axs)
+                ys.extend(ays)
+            except ValueError:
+                pass
     for node in find_children(tree, "gr_poly"):
         layer = find_child(node, "layer")
         if not (layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts"):
@@ -85,7 +151,15 @@ def detect_pcb_origin(pcb_path: str | Path) -> tuple[float, float]:
                     except ValueError:
                         pass
     if xs and ys:
-        return (min(xs), min(ys))
+        return (min(xs), min(ys), max(xs), max(ys))
+    return None
+
+
+def detect_pcb_origin(pcb_path: str | Path) -> tuple[float, float]:
+    """Detect the top-left (min_x, min_y) Edge.Cuts board origin from `.kicad_pcb`."""
+    bounds = detect_pcb_bounds(pcb_path)
+    if bounds is not None:
+        return (bounds[0], bounds[1])
     return (BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM)
 
 
