@@ -415,15 +415,35 @@ def _generate_project_file(ir: CircuitIR) -> str:
     return json.dumps(pro, indent=2) + "\n"
 
 
+def _safe_project_stem(project_name: str) -> str:
+    """Validate project_name as a single safe filename stem (no path separators or traversal)."""
+    if (
+        not project_name
+        or project_name in {".", ".."}
+        or "/" in project_name
+        or "\\" in project_name
+        or Path(project_name).name != project_name
+    ):
+        raise ValueError(
+            f"Invalid project_name {project_name!r}: must be a plain filename without path separators."
+        )
+    return project_name
+
+
 def generate_kicad_project(ir: CircuitIR, out_dir: str | Path) -> GeneratedProject:
     """Write .kicad_pro, .kicad_sch, .kicad_pcb, and .circuiter.json to `out_dir`."""
-    target = Path(out_dir)
+    stem = _safe_project_stem(ir.project_name)
+    target = Path(out_dir).resolve()
     target.mkdir(parents=True, exist_ok=True)
 
-    pro_path = target / f"{ir.project_name}.kicad_pro"
-    sch_path = target / f"{ir.project_name}.kicad_sch"
-    pcb_path = target / f"{ir.project_name}.kicad_pcb"
-    ir_path = target / f"{ir.project_name}.circuiter.json"
+    pro_path = (target / f"{stem}.kicad_pro").resolve()
+    sch_path = (target / f"{stem}.kicad_sch").resolve()
+    pcb_path = (target / f"{stem}.kicad_pcb").resolve()
+    ir_path = (target / f"{stem}.circuiter.json").resolve()
+
+    for path in (pro_path, sch_path, pcb_path, ir_path):
+        if path.parent != target:
+            raise ValueError(f"Generated file path {path} escapes output directory {target}.")
 
     pro_path.write_text(_generate_project_file(ir), encoding="utf-8")
     sch_path.write_text(_generate_schematic(ir), encoding="utf-8")
