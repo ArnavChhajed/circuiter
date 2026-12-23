@@ -115,8 +115,48 @@ def _serialize_verif(rep: Any) -> Optional[dict[str, Any]]:
     }
 
 
-def _strip_routed_copper_from_pcb(pcb_text: str) -> str:
-    """Remove top-level `(segment ...)` and `(via ...)` blocks before re-routing moved footprints."""
+def _strip_routed_copper_from_pcb(pcb_text: str, moved_refs: set[str]) -> str:
+    """Remove top-level `(segment ...)` and `(via ...)` blocks on nets connected to `moved_refs`."""
+    tree = parse_sexpr(pcb_text)
+    affected_net_ids: set[int] = set()
+    if isinstance(tree, list):
+        for fp in find_all(tree, "footprint"):
+            ref = ""
+            for prop in find_all(fp, "property"):
+                if len(prop) >= 3 and str(prop[1]) == "Reference":
+                    ref = str(prop[2])
+                    break
+            if not ref:
+                for fpt in find_all(fp, "fp_text"):
+                    if len(fpt) >= 3 and str(fpt[1]) == "reference":
+                        ref = str(fpt[2])
+                        break
+            if ref not in moved_refs:
+                continue
+            for pad in find_all(fp, "pad"):
+                net_node = find_first(pad, "net")
+                if net_node and len(net_node) >= 2:
+                    try:
+                        nid = int(net_node[1])
+                        if nid > 0:
+                            affected_net_ids.add(nid)
+                    except ValueError:
+                        pass
+    if not affected_net_ids:
+        return pcb_text
+
+    def _block_net_id(block: str) -> Optional[int]:
+        parsed = parse_sexpr(block)
+        if not isinstance(parsed, list):
+            return None
+        net_node = find_first(parsed, "net")
+        if net_node and len(net_node) >= 2:
+            try:
+                return int(net_node[1])
+            except ValueError:
+                return None
+        return None
+
     n = len(pcb_text)
     res: list[str] = []
     cursor = 0
@@ -124,7 +164,7 @@ def _strip_routed_copper_from_pcb(pcb_text: str) -> str:
     in_str = False
     esc = False
     depth = 0
-    drop_start: Optional[int] = None
+    cand_start: Optional[int] = None
     while i < n:
         ch = pcb_text[i]
         if in_str:
@@ -142,15 +182,17 @@ def _strip_routed_copper_from_pcb(pcb_text: str) -> str:
             continue
         if ch == "(":
             depth += 1
-            if drop_start is None and depth == 2:
+            if cand_start is None and depth == 2:
                 head = pcb_text[i : i + 10]
                 if head.startswith(("(segment ", "(segment\n", "(segment\t", "(via ", "(via\n", "(via\t")):
-                    drop_start = i
+                    cand_start = i
         elif ch == ")":
-            if drop_start is not None and depth == 2:
-                res.append(pcb_text[cursor:drop_start])
-                cursor = i + 1
-                drop_start = None
+            if cand_start is not None and depth == 2:
+                block = pcb_text[cand_start : i + 1]
+                if _block_net_id(block) in affected_net_ids:
+                    res.append(pcb_text[cursor:cand_start])
+                    cursor = i + 1
+                cand_start = None
             depth -= 1
         i += 1
     res.append(pcb_text[cursor:])
@@ -1073,7 +1115,15 @@ def create_app(
 
             # Sync current placements from the existing PCB first so unmoved parts stay put
             synced = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir.model_copy(deep=True)
-            ox, oy = detect_pcb_origin(pcb_path) if pcb_path.exists() else (BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM)
+            bounds = detect_pcb_bounds(pcb_path) if pcb_path.exists() else None
+            if bounds is not None:
+                ox, oy = bounds[0], bounds[1]
+                board_w = max(bounds[2] - bounds[0], 4.0)
+                board_h = max(bounds[3] - bounds[1], 4.0)
+            else:
+                ox, oy = BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
+                board_w = synced.board.width_mm
+                board_h = synced.board.height_mm
             by_ref = {c.ref: c for c in synced.components}
             moved_refs: list[str] = []
             pcb_moves: dict[str, tuple[float, float, Optional[float]]] = {}
@@ -1081,8 +1131,8 @@ def create_app(
                 comp = by_ref.get(mv.ref)
                 if comp is None:
                     raise HTTPException(status_code=404, detail=f"Component '{mv.ref}' not found on board.")
-                clamped_x = max(2.0, min(synced.board.width_mm - 2.0, float(mv.x_mm)))
-                clamped_y = max(2.0, min(synced.board.height_mm - 2.0, float(mv.y_mm)))
+                clamped_x = max(2.0, min(board_w - 2.0, float(mv.x_mm)))
+                clamped_y = max(2.0, min(board_h - 2.0, float(mv.y_mm)))
                 comp.x_mm = round(ox + clamped_x, 3)
                 comp.y_mm = round(oy + clamped_y, 3)
                 rot_val = float(mv.rotation_deg) % 360.0 if mv.rotation_deg is not None else None
@@ -1094,7 +1144,7 @@ def create_app(
             if pcb_path.exists():
                 patched = _patch_footprint_positions_in_pcb(pcb_path.read_text(encoding="utf-8"), pcb_moves)
                 if req.auto_route:
-                    patched = _strip_routed_copper_from_pcb(patched)
+                    patched = _strip_routed_copper_from_pcb(patched, set(moved_refs))
                 pcb_path.write_text(patched, encoding="utf-8")
                 (bdir / f"{synced.project_name}.circuiter.json").write_text(
                     synced.model_dump_json(indent=2), encoding="utf-8"
