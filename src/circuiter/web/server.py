@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -671,7 +672,17 @@ def create_app(
             try:
                 user = resolve_request_user(request, db, require_auth=(auth_required and not is_public))
             except HTTPException as exc:
-                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+                if is_public:
+                    # Stale/revoked cookies must never block sign-in, sign-up, sign-out, or /me
+                    user = {
+                        "id": LOCAL_USER_ID,
+                        "email": "local@circuiter.local",
+                        "display_name": "Local Workspace",
+                        "created_at": "",
+                        "authenticated": False,
+                    }
+                else:
+                    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
             request.state.user = user
             tok = _CURRENT_USER_ID.set(str(user["id"]))
             try:
@@ -803,24 +814,50 @@ def create_app(
         u_root = _user_ws_root(uid)
         for child in sorted(u_root.iterdir(), reverse=True):
             sp = child / "state.json"
-            if child.is_dir() and _BOARD_ID_RE.fullmatch(child.name) and sp.exists() and child.name not in by_id:
+            if child.is_dir() and _BOARD_ID_RE.fullmatch(child.name) and sp.exists():
                 try:
                     st = json.loads(sp.read_text(encoding="utf-8"))
-                    ir_data = st.get("ir", {})
-                    by_id[child.name] = {
-                        "board_id": child.name,
-                        "project_name": ir_data.get("project_name", ""),
-                        "summary_simple": ir_data.get("summary_simple", ""),
-                        "component_count": len(ir_data.get("components", [])),
-                        "version": st.get("version", 1),
-                        "updated_at": st.get("updated_at"),
-                    }
+                    disk_updated = str(st.get("updated_at") or "")
+                    existing = by_id.get(child.name)
+                    if existing is None or disk_updated > str(existing.get("updated_at") or ""):
+                        ir_data = st.get("ir", {})
+                        by_id[child.name] = {
+                            "board_id": child.name,
+                            "project_name": ir_data.get("project_name", ""),
+                            "summary_simple": ir_data.get("summary_simple", ""),
+                            "component_count": len(ir_data.get("components", [])),
+                            "version": st.get("version", 1),
+                            "updated_at": disk_updated,
+                        }
+                        if existing is not None:
+                            db.upsert_board(child.name, uid, st)
                 except Exception:
                     continue
         items = sorted(by_id.values(), key=lambda x: x.get("updated_at") or "", reverse=True)
         return {"boards": items[:25]}
 
     # ---- Day 11: Accounts, Sessions, and API Keys ----
+
+    _auth_rl_lock = threading.Lock()
+    _auth_rl_hits: dict[str, list[float]] = {}
+
+    def _enforce_auth_rate_limit(request: Request, *, limit: int = 30, window_s: float = 60.0) -> None:
+        client_ip = (request.client.host if request.client else "unknown") or "unknown"
+        now = time.monotonic()
+        cutoff = now - window_s
+        with _auth_rl_lock:
+            hits = [t for t in _auth_rl_hits.get(client_ip, []) if t >= cutoff]
+            if len(hits) >= limit:
+                _auth_rl_hits[client_ip] = hits
+                raise HTTPException(status_code=429, detail="Too many authentication attempts. Try again shortly.")
+            hits.append(now)
+            _auth_rl_hits[client_ip] = hits
+
+    def _is_https_request(request: Request) -> bool:
+        if request.url.scheme == "https":
+            return True
+        fwd = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        return fwd == "https"
 
     def _require_authenticated_user(request: Request) -> dict[str, Any]:
         user = getattr(request.state, "user", None)
@@ -829,7 +866,8 @@ def create_app(
         return user
 
     @app.post("/api/auth/register")
-    def auth_register(req: RegisterRequest, response: Response) -> dict[str, Any]:
+    def auth_register(req: RegisterRequest, request: Request, response: Response) -> dict[str, Any]:
+        _enforce_auth_rate_limit(request)
         try:
             user = db.create_user(req.email, req.password, display_name=req.display_name)
         except ValueError as exc:
@@ -841,13 +879,15 @@ def create_app(
             key=SESSION_COOKIE_NAME,
             value=token,
             httponly=True,
+            secure=_is_https_request(request),
             samesite="lax",
             max_age=60 * 60 * 24 * 14,
         )
         return {"user": {**user, "authenticated": True}, "token": token, "expires_at": expires_at}
 
     @app.post("/api/auth/login")
-    def auth_login(req: LoginRequest, response: Response) -> dict[str, Any]:
+    def auth_login(req: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+        _enforce_auth_rate_limit(request)
         user = db.authenticate_user(req.email, req.password)
         if user is None:
             raise HTTPException(status_code=401, detail="Invalid email or password.")
@@ -856,6 +896,7 @@ def create_app(
             key=SESSION_COOKIE_NAME,
             value=token,
             httponly=True,
+            secure=_is_https_request(request),
             samesite="lax",
             max_age=60 * 60 * 24 * 14,
         )
@@ -1812,7 +1853,10 @@ def create_app(
         with _mcp_lock:
             srv = _mcp_servers.get(uid)
             if srv is None:
-                srv = CircuiterMCPServer(workspace_dir=_user_ws_root(uid))
+                srv = CircuiterMCPServer(
+                    workspace_dir=_user_ws_root(uid),
+                    allow_local_import=(not auth_required),
+                )
                 _mcp_servers[uid] = srv
             return srv
 

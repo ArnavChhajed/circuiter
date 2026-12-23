@@ -161,11 +161,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 class CircuiterMCPServer:
     """Stateful MCP JSON-RPC 2.0 handler backed by a local Circuiter board workspace."""
 
-    def __init__(self, workspace_dir: Optional[Path] = None) -> None:
+    def __init__(self, workspace_dir: Optional[Path] = None, *, allow_local_import: bool = True) -> None:
         self.workspace_dir = (
             workspace_dir or (Path.home() / ".cache" / "circuiter" / "web_boards")
         ).resolve()
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
+        self.allow_local_import = allow_local_import
 
     def _board_dir(self, board_id: str) -> Path:
         if not _BOARD_ID_RE.fullmatch(board_id):
@@ -460,6 +461,11 @@ class CircuiterMCPServer:
         return {"query": query, "parts": [p.model_dump(exclude={"raw"}) for p in parts]}
 
     def _tool_import_kicad(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_local_import:
+            raise PermissionError(
+                "import_kicad from server filesystem paths is disabled in hosted multi-tenant mode. "
+                "Upload a KiCad .zip project via POST /api/boards/upload-zip instead."
+            )
         sch_path = Path(str(args.get("schematic_path", ""))).resolve()
         if not sch_path.exists() or sch_path.suffix != ".kicad_sch":
             raise FileNotFoundError(f"KiCad schematic not found: {sch_path}")
