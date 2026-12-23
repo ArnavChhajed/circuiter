@@ -46,9 +46,11 @@ def run_erc(sch_path: str | Path, report_path: str | Path | None = None) -> Veri
         str(out),
         str(sch),
     ]
-    subprocess.run(cmd, check=False, capture_output=True, text=True)
-    if not out.exists():
-        raise RuntimeError(f"kicad-cli sch erc failed to produce report at {out}")
+    out.unlink(missing_ok=True)
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0 or not out.exists():
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"kicad-cli sch erc failed (exit {proc.returncode}): {detail}")
 
     data = json.loads(out.read_text(encoding="utf-8"))
     violations: list[dict[str, Any]] = []
@@ -84,9 +86,11 @@ def run_drc(pcb_path: str | Path, report_path: str | Path | None = None) -> Veri
         str(out),
         str(pcb),
     ]
-    subprocess.run(cmd, check=False, capture_output=True, text=True)
-    if not out.exists():
-        raise RuntimeError(f"kicad-cli pcb drc failed to produce report at {out}")
+    out.unlink(missing_ok=True)
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0 or not out.exists():
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"kicad-cli pcb drc failed (exit {proc.returncode}): {detail}")
 
     data = json.loads(out.read_text(encoding="utf-8"))
     violations = list(data.get("violations", [])) + list(data.get("unconnected_items", []))
