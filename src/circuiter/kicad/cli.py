@@ -157,6 +157,51 @@ def detect_pcb_layer_count(pcb_path: str | Path) -> int:
     return 2
 
 
+def fill_pcb_zones(pcb_path: str | Path) -> bool:
+    """Fill KiCad copper pour zones using KiCad's pcbnew ZONE_FILLER before Gerber export.
+
+    Returns True if zones were filled and saved, False if the board has no zones or pcbnew
+    is unavailable on this host.
+    """
+    src = Path(pcb_path)
+    text = src.read_text(encoding="utf-8", errors="ignore")
+    if "(zone" not in text:
+        return False
+
+    try:
+        import pcbnew  # type: ignore[import-not-found]
+
+        board = pcbnew.LoadBoard(str(src))
+        pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+        pcbnew.SaveBoard(str(src), board)
+        return True
+    except Exception:
+        pass
+
+    candidate_pythons = [
+        "/usr/bin/python3",
+        "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
+    ]
+    script = (
+        "import sys, pcbnew; "
+        "b = pcbnew.LoadBoard(sys.argv[1]); "
+        "pcbnew.ZONE_FILLER(b).Fill(b.Zones()); "
+        "pcbnew.SaveBoard(sys.argv[1], b)"
+    )
+    for py_bin in candidate_pythons:
+        if not Path(py_bin).is_file():
+            continue
+        proc = subprocess.run(
+            [py_bin, "-c", script, str(src)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            return True
+    return False
+
+
 def export_gerbers(
     pcb_path: str | Path,
     out_dir: str | Path,
@@ -167,6 +212,8 @@ def export_gerbers(
     binary = _require_kicad_cli()
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
+    # Fill copper pour zones so outer pours and inner 4-layer planes appear in plotted Gerbers
+    fill_pcb_zones(pcb_path)
     layer_count = layers if layers in {2, 4} else detect_pcb_layer_count(pcb_path)
     gerber_layers = (
         "F.Cu,In1.Cu,In2.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"

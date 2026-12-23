@@ -116,8 +116,12 @@ def test_4layer_stackup_and_inner_copper_gerber_export_pass_real_kicad(tmp_path:
 
     with zipfile.ZipFile(fab.gerber_zip, "r") as zf:
         names = zf.namelist()
-    assert any("In1_Cu" in n for n in names)
-    assert any("In2_Cu" in n for n in names)
+        in1_name = next(n for n in names if "In1_Cu" in n)
+        in2_name = next(n for n in names if "In2_Cu" in n)
+        in1_gbr = zf.read(in1_name).decode("utf-8", errors="ignore")
+        in2_gbr = zf.read(in2_name).decode("utf-8", errors="ignore")
+    assert "G36*" in in1_gbr, "In1.Cu Gerber is missing filled copper plane polygons"
+    assert "G36*" in in2_gbr, "In2.Cu Gerber is missing filled copper plane polygons"
     assert any(n.endswith(".drl") for n in names)
 
 
