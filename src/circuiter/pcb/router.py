@@ -452,16 +452,25 @@ def route_pcb(
                         cells.append((lyr, ix, iy))
         return cells
 
-    def _halo_radius(width_mm: float) -> int:
-        """Grid cell clearance radius needed around a trace of `width_mm` to keep >= 0.20 mm clearance."""
-        return max(0, math.ceil((width_mm + 0.20) / grid_mm) - 1)
+    def _halo_offsets(width_mm: float) -> list[tuple[int, int]]:
+        """Grid cell offsets within Euclidean clearance radius (< width_mm + 0.20 mm)."""
+        min_center_dist = width_mm + 0.20
+        r = max(0, math.ceil(min_center_dist / grid_mm) - 1)
+        offsets: list[tuple[int, int]] = []
+        for ddy in range(-r, r + 1):
+            for ddx in range(-r, r + 1):
+                if ddx == 0 and ddy == 0:
+                    continue
+                if math.hypot(ddx, ddy) * grid_mm < min_center_dist - 1e-6:
+                    offsets.append((ddx, ddy))
+        return offsets
 
     def _astar(
         start_pad: _PadTarget,
         end_pad: _PadTarget,
         nid: int,
         *,
-        clearance_radius: int = 0,
+        clearance_offsets: list[tuple[int, int]] = (),  # type: ignore[assignment]
     ) -> Optional[list[tuple[int, int, int]]]:
         start_cells = _pad_entry_cells(start_pad, nid)
         goal_cells = set(_pad_entry_cells(end_pad, nid))
@@ -471,15 +480,12 @@ def route_pcb(
         ex, ey = to_grid(end_pad.x_mm, end_pad.y_mm)
 
         def _has_wide_clearance(lyr_: int, cx_: int, cy_: int) -> bool:
-            if clearance_radius <= 0 or (lyr_, cx_, cy_) in goal_cells:
+            if not clearance_offsets or (lyr_, cx_, cy_) in goal_cells:
                 return True
-            for ddy in range(-clearance_radius, clearance_radius + 1):
-                for ddx in range(-clearance_radius, clearance_radius + 1):
-                    if ddx == 0 and ddy == 0:
-                        continue
-                    ax, ay = cx_ + ddx, cy_ + ddy
-                    if 0 <= ax < nx and 0 <= ay < ny and trace_occ[lyr_][ay][ax] not in {0, nid}:
-                        return False
+            for ddx, ddy in clearance_offsets:
+                ax, ay = cx_ + ddx, cy_ + ddy
+                if 0 <= ax < nx and 0 <= ay < ny and trace_occ[lyr_][ay][ax] not in {0, nid}:
+                    return False
             return True
 
         pq: list[tuple[float, float, int, int, int]] = []
@@ -577,14 +583,14 @@ def route_pcb(
                 connections_routed += 1
                 continue
             desired_w = _width_for_net(nid)
-            halo_r = _halo_radius(desired_w)
-            path = _astar(pa, pb, nid, clearance_radius=halo_r)
+            halo_offsets = _halo_offsets(desired_w)
+            path = _astar(pa, pb, nid, clearance_offsets=halo_offsets)
             seg_w = desired_w
             if path is None and desired_w > track_width_mm:
                 # Neck down to signal width if a congested pin escape cannot fit wide power copper
                 seg_w = track_width_mm
-                halo_r = _halo_radius(seg_w)
-                path = _astar(pa, pb, nid, clearance_radius=halo_r)
+                halo_offsets = _halo_offsets(seg_w)
+                path = _astar(pa, pb, nid, clearance_offsets=halo_offsets)
             if path is None:
                 net_all_ok = False
                 continue
@@ -596,16 +602,12 @@ def route_pcb(
                     occ[lyr][iy][ix] = nid
                 if trace_occ[lyr][iy][ix] == 0:
                     trace_occ[lyr][iy][ix] = nid
-                if halo_r > 0:
-                    for dy_p in range(-halo_r, halo_r + 1):
-                        for dx_p in range(-halo_r, halo_r + 1):
-                            if dx_p == 0 and dy_p == 0:
-                                continue
-                            nx_p, ny_p = ix + dx_p, iy + dy_p
-                            if 0 <= nx_p < nx and 0 <= ny_p < ny and trace_occ[lyr][ny_p][nx_p] == 0:
-                                trace_occ[lyr][ny_p][nx_p] = nid
-                                if occ[lyr][ny_p][nx_p] == 0:
-                                    occ[lyr][ny_p][nx_p] = nid
+                for dx_p, dy_p in halo_offsets:
+                    nx_p, ny_p = ix + dx_p, iy + dy_p
+                    if 0 <= nx_p < nx and 0 <= ny_p < ny and trace_occ[lyr][ny_p][nx_p] == 0:
+                        trace_occ[lyr][ny_p][nx_p] = nid
+                        if occ[lyr][ny_p][nx_p] == 0:
+                            occ[lyr][ny_p][nx_p] = nid
 
             # Connect exact start pad center to first grid point
             first_l, first_x, first_y = path[0]
