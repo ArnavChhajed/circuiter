@@ -988,6 +988,14 @@ function bindEvents() {
     try {
       await apiFetch(endpoint, { method: "POST", body: JSON.stringify(body) });
       $("auth-password").value = "";
+      // Reset any board loaded from a previous workspace so prompts don't target a 404 board_id
+      state.board = null;
+      state.highlightedNet = null;
+      $("canvas-empty")?.classList.remove("hidden");
+      $("quick-edits")?.classList.add("hidden");
+      if ($("btn-submit")) $("btn-submit").textContent = "Build";
+      if ($("btn-reroute")) $("btn-reroute").disabled = true;
+      if ($("pcb-svg")) $("pcb-svg").innerHTML = "";
       await refreshAuthState();
       await refreshBoardList();
     } catch (err) {
