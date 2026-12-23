@@ -415,37 +415,45 @@ class DemoProvider:
     def _emit_edit_code(self, prompt: str) -> str:
         instruction = self._extract_edit_instruction(prompt)
         low = instruction.lower()
+        # Strip negative/preservation clauses like "keep the status LED unchanged" or "without an LED"
+        add_low = re.sub(
+            r"\b(?:keep|leave|preserve|don't\s+change|do\s+not\s+change|don't\s+touch|without)\b[^.,;]*",
+            "",
+            low,
+        )
         lines = [
             "# Start from the existing CircuitIR (`existing_ir`) and apply the requested edit",
             "b = CircuitBuilder.from_ir(existing_ir)",
         ]
         matched_any = False
-        if any(k in low for k in ("button", "switch", "reset")):
+        if any(k in add_low for k in ("button", "switch", "reset")):
             matched_any = True
             lines.extend(
                 [
-                    'b.add_verified_part("SW_RST", "tactile_switch_4p", role_simple="Added momentary reset push-button.")',
-                    'b.connect("GND", ("SW_RST", "B1"), ("SW_RST", "B2"), is_power=True, voltage_v=0.0)',
-                    'if any(n.name == "ESP_EN" for n in existing_ir.nets):',
-                    '    b.connect("ESP_EN", ("SW_RST", "A1"), ("SW_RST", "A2"))',
-                    '    b.explain("Edit: Reset Button", "Added tactile push-button wired to ESP_EN and GND", "Pressing the button pulls the ESP32-C3 EN pin to ground to cleanly reset the microcontroller.")',
-                    "else:",
-                    '    b.add_verified_part("R_RST_PU", "resistor_0603", value="10k", role_simple="Pulls reset line high until button is pressed.")',
-                    '    b.connect("3V3", ("R_RST_PU", "1"), is_power=True, voltage_v=3.3)',
-                    '    b.connect("RST_BTN", ("R_RST_PU", "2"), ("SW_RST", "A1"), ("SW_RST", "A2"))',
-                    '    b.explain("Edit: Reset Button", "Added tactile push-button with 10k pull-up", "Provides an active-low hardware reset trigger pulled cleanly to 3.3V when idle.")',
+                    'if not any(c.ref == "SW_RST" for c in existing_ir.components):',
+                    '    b.add_verified_part("SW_RST", "tactile_switch_4p", role_simple="Added momentary reset push-button.")',
+                    '    b.connect("GND", ("SW_RST", "B1"), ("SW_RST", "B2"), is_power=True, voltage_v=0.0)',
+                    '    if any(n.name == "ESP_EN" for n in existing_ir.nets):',
+                    '        b.connect("ESP_EN", ("SW_RST", "A1"), ("SW_RST", "A2"))',
+                    '        b.explain("Edit: Reset Button", "Added tactile push-button wired to ESP_EN and GND", "Pressing the button pulls the ESP32-C3 EN pin to ground to cleanly reset the microcontroller.")',
+                    "    else:",
+                    '        b.add_verified_part("R_RST_PU", "resistor_0603", value="10k", role_simple="Pulls reset line high until button is pressed.")',
+                    '        b.connect("3V3", ("R_RST_PU", "1"), is_power=True, voltage_v=3.3)',
+                    '        b.connect("RST_BTN", ("R_RST_PU", "2"), ("SW_RST", "A1"), ("SW_RST", "A2"))',
+                    '        b.explain("Edit: Reset Button", "Added tactile push-button with 10k pull-up", "Provides an active-low hardware reset trigger pulled cleanly to 3.3V when idle.")',
                 ]
             )
-        if any(k in low for k in ("led", "indicator", "status")):
+        if any(k in add_low for k in ("led", "indicator", "status")):
             matched_any = True
             lines.extend(
                 [
-                    'b.add_verified_part("D_STATUS", "led_0603_green", role_simple="Added green 3.3V status indicator LED.")',
-                    'b.add_verified_part("R_STATUS", "resistor_0603", value="1k", role_simple="Limits current through the added status LED.")',
-                    'b.connect("3V3", ("R_STATUS", "1"), is_power=True, voltage_v=3.3)',
-                    'b.connect("STATUS_LED_A", ("R_STATUS", "2"), ("D_STATUS", "A"), description_simple="Current-limited drive to added status LED")',
-                    'b.connect("GND", ("D_STATUS", "K"), is_power=True, voltage_v=0.0)',
-                    'b.explain("Edit: Status LED", "Added green 0603 LED + 1k resistor on 3V3", "Gives instant visual confirmation that the 3.3V rail is powered.")',
+                    'if not any(c.ref == "D_STATUS" for c in existing_ir.components):',
+                    '    b.add_verified_part("D_STATUS", "led_0603_green", role_simple="Added green 3.3V status indicator LED.")',
+                    '    b.add_verified_part("R_STATUS", "resistor_0603", value="1k", role_simple="Limits current through the added status LED.")',
+                    '    b.connect("3V3", ("R_STATUS", "1"), is_power=True, voltage_v=3.3)',
+                    '    b.connect("STATUS_LED_A", ("R_STATUS", "2"), ("D_STATUS", "A"), description_simple="Current-limited drive to added status LED")',
+                    '    b.connect("GND", ("D_STATUS", "K"), is_power=True, voltage_v=0.0)',
+                    '    b.explain("Edit: Status LED", "Added green 0603 LED + 1k resistor on 3V3", "Gives instant visual confirmation that the 3.3V rail is powered.")',
                 ]
             )
         if not matched_any:
