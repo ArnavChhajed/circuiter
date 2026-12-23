@@ -896,6 +896,13 @@ def create_app(
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(item, target)
 
+            # Avoid clobbering a sibling child schematic if the sanitized title collides with its basename
+            child_sch_names = {
+                p.name for p in src_root.glob("*.kicad_sch") if p.resolve() != sch_src.resolve()
+            }
+            if f"{ir.project_name}.kicad_sch" in child_sch_names:
+                ir.project_name = f"{ir.project_name}_root"[:80]
+
             target_sch = (bdir / f"{ir.project_name}.kicad_sch").resolve()
             target_pcb = (bdir / f"{ir.project_name}.kicad_pcb").resolve()
             target_pro = (bdir / f"{ir.project_name}.kicad_pro").resolve()
