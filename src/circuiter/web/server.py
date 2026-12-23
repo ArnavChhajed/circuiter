@@ -38,7 +38,11 @@ from circuiter.kicad.cli import _require_kicad_cli, run_drc
 from circuiter.kicad.sexpr import find_child as find_first, find_children as find_all, parse_sexpr
 from circuiter.parts.jlcsearch import JLCSearchClient
 from circuiter.parts.verified_library import list_verified_parts
-from circuiter.pcb.fab_export import export_jlcpcb_fab_package
+from circuiter.pcb.fab_export import (
+    export_jlcpcb_bom,
+    export_jlcpcb_cpl,
+    export_jlcpcb_fab_package,
+)
 from circuiter.pcb.router import route_pcb as autoroute_pcb
 
 _BOARD_ID_RE = re.compile(r"^[a-f0-9]{12}$")
@@ -285,6 +289,9 @@ def create_app(
     _board_locks: dict[str, threading.Lock] = {}
 
     def _board_lock(board_id: str) -> threading.Lock:
+        _validate_board_id(board_id)
+        if not _state_path(board_id).exists():
+            raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
         with _locks_guard:
             lock = _board_locks.get(board_id)
             if lock is None:
@@ -296,6 +303,9 @@ def create_app(
         fab_dir = bdir / "fab"
         shutil.rmtree(fab_dir, ignore_errors=True)
         if not allow_export:
+            fab_dir.mkdir(parents=True, exist_ok=True)
+            export_jlcpcb_bom(ir, fab_dir / "bom_jlcpcb.csv")
+            export_jlcpcb_cpl(ir, fab_dir / "cpl_jlcpcb.csv")
             return None
         return export_jlcpcb_fab_package(ir, pcb_path, fab_dir)
 
