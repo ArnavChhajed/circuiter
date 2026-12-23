@@ -115,6 +115,11 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **Pre-Fab Sign-Off Checklist (`src/circuiter/pcb/prefab.py`, `circuiter prefab-check`, `GET /api/boards/{id}/prefab-check`):** Verifies datasheet checks, KiCad ERC, KiCad DRC + zero unconnected items, LCSC sourcing coverage, board dimension bounds, `<= 24V DC` safety scope, and Gerber/BOM/CPL presence before ordering.
 - **Containerization, CI & Security Hardening (`Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `src/circuiter/agent/sandbox.py`, `src/circuiter/web/server.py`):** Ships a non-root Ubuntu 24.04 container with Python + KiCad 8 + OpenJDK 21 (for Freerouting) and `/api/health` readiness check, GitHub Actions CI running the full pytest suite against KiCad 8, HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`), and AST sandbox caps (`str.format`/`ClassDef` blocking, node/size caps, bounded `range()`).
 
+### 18. How Day 14's Landing Page, Cloud Deployment & 10-Board Beta QA Work
+- **Product Landing Page & Studio Launch (`src/circuiter/web/static/landing.html`, `GET /`, `GET /studio`):** Serves a clean landing page at `/` with interactive demo board cards that deep-link into `/studio?prompt=...` (auto-filling the Studio prompt box), while keeping Studio directly accessible at `/studio`.
+- **One-Click Cloud Deployment (`fly.toml`, `render.yaml`, `railway.json`, `docs/DEPLOYMENT.md`):** Pre-configured containerized deployments with HTTPS, persistent `/data` storage, `/api/health` readiness probes, `CIRCUITER_REQUIRE_AUTH=1`, and hosted `/mcp` Bearer API key auth.
+- **10-Board End-to-End Beta QA (`tests/test_day14_beta_qa_and_landing.py`):** Validates 10 distinct 2-layer and 4-layer low-voltage DC boards from natural-language prompt through real KiCad 8 ERC, A* routing, real KiCad 8 DRC (`0` errors, `0` unconnected), JLCPCB cost estimation, Gerber/BOM/CPL export, and pre-fab sign-off (`ready_to_order=True`).
+
 
 
 

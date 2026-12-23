@@ -798,7 +798,17 @@ def create_app(
         }
 
     @app.get("/", response_class=HTMLResponse)
-    def index() -> HTMLResponse:
+    def landing() -> HTMLResponse:
+        page = _STATIC_DIR / "landing.html"
+        if page.exists():
+            return HTMLResponse(page.read_text(encoding="utf-8"))
+        idx = _STATIC_DIR / "index.html"
+        if not idx.exists():
+            return HTMLResponse("<h1>Circuiter Studio API</h1><p>Frontend static files missing.</p>")
+        return HTMLResponse(idx.read_text(encoding="utf-8"))
+
+    @app.get("/studio", response_class=HTMLResponse)
+    def studio_index() -> HTMLResponse:
         idx = _STATIC_DIR / "index.html"
         if not idx.exists():
             return HTMLResponse("<h1>Circuiter Studio API</h1><p>Frontend static files missing.</p>")

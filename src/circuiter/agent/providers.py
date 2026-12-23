@@ -278,8 +278,10 @@ class DemoProvider:
             want_esp32 = True
 
         slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:28] or "circuiter_board"
+        peripheral_count = sum(bool(x) for x in (want_esp32, want_bme280, want_oled, want_qwiic, want_button))
+        board_w, board_h = (65.0, 45.0) if peripheral_count >= 3 else (50.0, 35.0)
         lines: list[str] = [
-            f'b = CircuitBuilder(project_name="{slug}", summary_simple={request!r}, width_mm=50.0, height_mm=35.0)',
+            f'b = CircuitBuilder(project_name="{slug}", summary_simple={request!r}, width_mm={board_w}, height_mm={board_h})',
             "",
             "# 1. USB-C 5V power input + CC1/CC2 5.1k pull-down resistors",
             'b.add_verified_part("J1", "usb_c_power_6p")',
