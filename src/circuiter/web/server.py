@@ -738,9 +738,9 @@ def create_app(
             before_ir = CircuitIR.model_validate(prev_state["ir"])
             bdir = _board_dir(board_id)
 
-            # Write new revision into a clean sub-directory then promote files safely
+            # Write new revision into a unique sub-directory so failed follow-up edits never overwrite an active preview
             next_ver = int(prev_state.get("version", 1)) + 1
-            rev_dir = bdir / f"rev_{next_ver}"
+            rev_dir = bdir / f"rev_{next_ver}_{uuid.uuid4().hex[:6]}"
             rev_dir.mkdir(parents=True, exist_ok=True)
 
             has_kicad = _kicad_available()
@@ -751,9 +751,14 @@ def create_app(
                 run_kicad_checks=has_kicad,
                 trace_logger=logger,
             )
-            res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
+            try:
+                res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
+            except Exception:
+                shutil.rmtree(rev_dir, ignore_errors=True)
+                raise
             if not res.succeeded or res.ir is None or res.pcb_path is None:
                 err = res.attempts[-1].error if res.attempts else "Edit failed."
+                shutil.rmtree(rev_dir, ignore_errors=True)
                 raise HTTPException(status_code=422, detail=f"Edit failed: {err}")
 
             rev_pcb_path = Path(res.pcb_path)
