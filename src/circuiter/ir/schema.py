@@ -72,15 +72,20 @@ class PartSourcing(BaseModel):
 class PadSpec(BaseModel):
     """Exact physical PCB pad geometry in mm (e.g. fetched from EasyEDA/LCSC)."""
 
-    pin_number: str = Field(..., min_length=1)
+    pin_number: str = Field(default="", description="Pad number (empty for non-plated mounting holes).")
     x_mm: float
     y_mm: float
     width_mm: float = Field(..., gt=0.0)
     height_mm: float = Field(..., gt=0.0)
     rotation_deg: float = Field(default=0.0)
-    pad_type: str = Field(default="smd", description="'smd' or 'thru_hole'")
+    pad_type: str = Field(default="smd", description="'smd', 'thru_hole', or 'np_thru_hole'")
     shape: str = Field(default="roundrect", description="'rect', 'roundrect', 'oval', or 'circle'")
     drill_mm: Optional[float] = Field(default=None, gt=0.0)
+    drill_oval_mm: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        description="Secondary drill dimension in mm for slotted/oval drills.",
+    )
     layer: str = Field(default="F.Cu", description="'F.Cu', 'B.Cu', or '*.Cu'")
 
 

@@ -397,18 +397,33 @@ def _generate_pcb(ir: CircuitIR) -> str:
             ]
         )
         for pad_idx, p in enumerate(pad_specs):
-            net_name = pin_to_net.get((comp.ref, p.pin_number), "")
-            net_id = net_ids.get(net_name, 0)
             pad_uuid = _stable_uuid(f"{ir.project_name}:pad:{comp.ref}:{p.pin_number}:{pad_idx}")
             at_expr = (
                 f"(at {p.x_mm:.3f} {p.y_mm:.3f} {p.rotation_deg:.1f})"
                 if p.rotation_deg
                 else f"(at {p.x_mm:.3f} {p.y_mm:.3f})"
             )
+            if p.pad_type == "np_thru_hole":
+                drill_val = p.drill_mm or min(p.width_mm, p.height_mm)
+                lines.append(
+                    f'    (pad "" np_thru_hole circle {at_expr} '
+                    f'(size {drill_val:.3f} {drill_val:.3f}) (drill {drill_val:.3f}) '
+                    f'(layers "*.Cu" "*.Mask") (uuid "{pad_uuid}"))'
+                )
+                continue
+
+            net_name = pin_to_net.get((comp.ref, p.pin_number), "")
+            net_id = net_ids.get(net_name, 0)
             if p.pad_type == "thru_hole":
                 drill_val = p.drill_mm or min(p.width_mm, p.height_mm) * 0.6
                 layers_expr = '(layers "*.Cu" "*.Mask")'
-                drill_expr = f" (drill {drill_val:.3f})"
+                if p.drill_oval_mm and p.drill_oval_mm > drill_val:
+                    if p.width_mm >= p.height_mm:
+                        drill_expr = f" (drill oval {p.drill_oval_mm:.3f} {drill_val:.3f})"
+                    else:
+                        drill_expr = f" (drill oval {drill_val:.3f} {p.drill_oval_mm:.3f})"
+                else:
+                    drill_expr = f" (drill {drill_val:.3f})"
             elif p.layer == "B.Cu":
                 layers_expr = '(layers "B.Cu" "B.Paste" "B.Mask")'
                 drill_expr = ""

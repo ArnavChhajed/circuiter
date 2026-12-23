@@ -73,6 +73,7 @@ def _parse_pad_record(record: str, origin_x: float, origin_y: float) -> Optional
         pin_number = parts[8].strip() or "1"
         hole_radius = float(parts[9]) if parts[9].strip() else 0.0
         rotation = float(parts[11]) if parts[11].strip() else 0.0
+        hole_length = float(parts[13]) if len(parts) > 13 and parts[13].strip() else 0.0
     except ValueError:
         return None
 
@@ -82,10 +83,15 @@ def _parse_pad_record(record: str, origin_x: float, origin_y: float) -> Optional
     y_mm = round((cy - origin_y) * EASYEDA_UNIT_TO_MM, 3)
 
     is_tht = layer_id == "11" or hole_radius > 0.0
+    drill_oval_mm: Optional[float] = None
     if is_tht:
         pad_type = "thru_hole"
         layer = "*.Cu"
         drill_mm = round(max(hole_radius * 2.0 * EASYEDA_UNIT_TO_MM, 0.2), 3)
+        if hole_length > 0.0:
+            slot_mm = round(hole_length * EASYEDA_UNIT_TO_MM, 3)
+            if slot_mm > drill_mm + 0.01:
+                drill_oval_mm = slot_mm
     elif layer_id == "2":
         pad_type = "smd"
         layer = "B.Cu"
@@ -105,7 +111,34 @@ def _parse_pad_record(record: str, origin_x: float, origin_y: float) -> Optional
         pad_type=pad_type,
         shape=_map_shape(shape_raw),
         drill_mm=drill_mm,
+        drill_oval_mm=drill_oval_mm,
         layer=layer,
+    )
+
+
+def _parse_hole_record(record: str, origin_x: float, origin_y: float) -> Optional[PadSpec]:
+    """Parse an EasyEDA `HOLE~cx~cy~radius~...` non-plated mounting/locating hole."""
+    parts = record.split("~")
+    if len(parts) < 4 or parts[0] != "HOLE":
+        return None
+    try:
+        cx = float(parts[1])
+        cy = float(parts[2])
+        radius = float(parts[3])
+    except ValueError:
+        return None
+    diam_mm = round(max(radius * 2.0 * EASYEDA_UNIT_TO_MM, 0.2), 3)
+    return PadSpec(
+        pin_number="",
+        x_mm=round((cx - origin_x) * EASYEDA_UNIT_TO_MM, 3),
+        y_mm=round((cy - origin_y) * EASYEDA_UNIT_TO_MM, 3),
+        width_mm=diam_mm,
+        height_mm=diam_mm,
+        rotation_deg=0.0,
+        pad_type="np_thru_hole",
+        shape="circle",
+        drill_mm=diam_mm,
+        layer="*.Cu",
     )
 
 
@@ -127,6 +160,10 @@ def parse_easyeda_footprint(lcsc_part: str, easyeda_json: dict[str, Any]) -> Eas
             parsed = _parse_pad_record(item, origin_x, origin_y)
             if parsed is not None:
                 pads.append(parsed)
+        elif isinstance(item, str) and item.startswith("HOLE~"):
+            parsed_hole = _parse_hole_record(item, origin_x, origin_y)
+            if parsed_hole is not None:
+                pads.append(parsed_hole)
 
     # Datasheet URL if present in EasyEDA payload
     datasheet = (
