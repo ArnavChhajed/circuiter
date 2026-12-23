@@ -139,6 +139,7 @@ class CircuitBuilder:
         category: str = "misc",
         role_simple: str = "",
         sourcing: Optional[PartSourcing] = None,
+        pads: Optional[list[Any]] = None,
         placement_hint: Optional[str] = None,
         x_mm: Optional[float] = None,
         y_mm: Optional[float] = None,
@@ -172,6 +173,18 @@ class CircuitBuilder:
             else:
                 raise ValueError(f"Invalid pin specification for '{ref}': {item!r}")
 
+        from circuiter.ir.schema import PadSpec
+
+        normalized_pads: list[PadSpec] = []
+        if pads:
+            for p_item in pads:
+                if isinstance(p_item, PadSpec):
+                    normalized_pads.append(p_item)
+                elif isinstance(p_item, dict):
+                    normalized_pads.append(PadSpec.model_validate(p_item))
+                else:
+                    raise ValueError(f"Invalid pad specification for '{ref}': {p_item!r}")
+
         comp = ComponentSpec(
             ref=ref,
             name=name,
@@ -179,6 +192,7 @@ class CircuitBuilder:
             category=category,
             footprint=footprint,
             pins=normalized_pins,
+            pads=normalized_pads,
             sourcing=sourcing or PartSourcing(),
             role_simple=role_simple,
             placement_hint=placement_hint,

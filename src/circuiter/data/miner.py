@@ -150,10 +150,14 @@ def ir_to_builder_code(ir: CircuitIR) -> str:
             (p.number, p.name, p.electrical_type.value if hasattr(p.electrical_type, "value") else str(p.electrical_type))
             for p in c.pins
         ]
+        pads_arg = ""
+        if c.pads:
+            pads_literal = [p.model_dump(exclude_none=True) for p in c.pads]
+            pads_arg = f", pads={pads_literal!r}"
         lines.append(
             f"b.add_component(ref={c.ref!r}, name={c.name!r}, value={c.value!r}, "
             f"footprint={c.footprint!r}, pins={pins_literal!r}, "
-            f"category={c.category!r}, role_simple={c.role_simple!r})"
+            f"category={c.category!r}, role_simple={c.role_simple!r}{pads_arg})"
         )
 
     for rail in ir.power_rails:
