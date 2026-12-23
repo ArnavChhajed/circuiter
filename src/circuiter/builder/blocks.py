@@ -125,18 +125,19 @@ def add_i2c_pullups(
     r_scl: str = "R_I2C_SCL",
 ) -> None:
     """Add standard 4.7k I2C pull-up resistors on SDA and SCL."""
+    lcsc_4k7 = "C23162" if value.strip().lower() in {"4.7k", "4k7"} else None
     b.add_verified_part(
         r_sda,
         "resistor_0603",
         value=value,
-        lcsc_override="C23162",
+        lcsc_override=lcsc_4k7,
         role_simple=f"{value} I2C pull-up resistor on {sda_net}.",
     )
     b.add_verified_part(
         r_scl,
         "resistor_0603",
         value=value,
-        lcsc_override="C23162",
+        lcsc_override=lcsc_4k7,
         role_simple=f"{value} I2C pull-up resistor on {scl_net}.",
     )
     b.connect(vcc_net, (r_sda, "1"), (r_scl, "1"), is_power=True, voltage_v=3.3)
