@@ -67,8 +67,14 @@ def _rotate_point(px: float, py: float, deg: float) -> tuple[float, float]:
 
 def _extract_pcb_routing_data(
     pcb_path: Path,
-) -> tuple[tuple[float, float, float, float], list[_PadTarget], dict[int, str]]:
-    """Parse board bounds (min_x, min_y, max_x, max_y), pads, and nets from .kicad_pcb."""
+) -> tuple[
+    tuple[float, float, float, float],
+    list[_PadTarget],
+    dict[int, str],
+    list[tuple[float, float, float, float, int, int]],
+    list[tuple[float, float, int]],
+]:
+    """Parse board bounds, pads, nets, and existing copper segments/vias from .kicad_pcb."""
     tree = parse_sexpr(pcb_path.read_text(encoding="utf-8"))
     if not isinstance(tree, list):
         raise ValueError(f"Invalid KiCad PCB S-expression: {pcb_path}")
@@ -175,7 +181,31 @@ def _extract_pcb_routing_data(
                 )
             )
 
-    return (min_x, min_y, max_x, max_y), pads, net_names
+    existing_segments: list[tuple[float, float, float, float, int, int]] = []
+    for seg in find_children(tree, "segment"):
+        start = find_child(seg, "start")
+        end = find_child(seg, "end")
+        layer = find_child(seg, "layer")
+        net = find_child(seg, "net")
+        if start and end and layer and len(start) >= 3 and len(end) >= 3 and len(layer) >= 2:
+            lname = str(layer[1])
+            if lname not in {"F.Cu", "B.Cu"}:
+                continue
+            lyr = 0 if lname == "F.Cu" else 1
+            nid = int(net[1]) if net and len(net) >= 2 else -1
+            existing_segments.append(
+                (float(start[1]), float(start[2]), float(end[1]), float(end[2]), lyr, nid)
+            )
+
+    existing_vias: list[tuple[float, float, int]] = []
+    for via in find_children(tree, "via"):
+        at = find_child(via, "at")
+        net = find_child(via, "net")
+        if at and len(at) >= 3:
+            nid = int(net[1]) if net and len(net) >= 2 else -1
+            existing_vias.append((float(at[1]), float(at[2]), nid))
+
+    return (min_x, min_y, max_x, max_y), pads, net_names, existing_segments, existing_vias
 
 
 def _prim_mst(targets: list[_PadTarget]) -> list[tuple[_PadTarget, _PadTarget]]:
@@ -217,7 +247,13 @@ def route_pcb(
     """Route all multi-pad nets in a KiCad 8 `.kicad_pcb` using a 2-layer grid A* router."""
     src_path = Path(pcb_path)
     dst_path = Path(out_pcb_path) if out_pcb_path else src_path
-    (min_x, min_y, max_x, max_y), pads, net_names = _extract_pcb_routing_data(src_path)
+    (
+        (min_x, min_y, max_x, max_y),
+        pads,
+        net_names,
+        existing_segments,
+        existing_vias,
+    ) = _extract_pcb_routing_data(src_path)
 
     edge_keepout = 0.5
     gx_min = min_x + edge_keepout
@@ -259,6 +295,51 @@ def route_pcb(
                     via_blocked[iy][ix] = tag
                 else:
                     via_blocked[iy][ix] = -1
+
+    # Mark existing copper segments & vias as obstacles and build existing net connectivity
+    existing_adj: dict[int, dict[tuple[int, int, int], set[tuple[int, int, int]]]] = {}
+
+    def _link_existing(nid_: int, a: tuple[int, int, int], b: tuple[int, int, int]) -> None:
+        if nid_ <= 0:
+            return
+        adj = existing_adj.setdefault(nid_, {})
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+
+    for x1, y1, x2, y2, lyr, nid in existing_segments:
+        tag = nid if nid > 0 else -1
+        dist = math.hypot(x2 - x1, y2 - y1)
+        steps = max(1, int(math.ceil(dist / (grid_mm * 0.5))))
+        prev_cell: Optional[tuple[int, int, int]] = None
+        for s in range(steps + 1):
+            t = s / steps
+            ix, iy = to_grid(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+            cur = occ[lyr][iy][ix]
+            if cur == 0 or cur == tag:
+                occ[lyr][iy][ix] = tag
+            else:
+                occ[lyr][iy][ix] = -1
+            cell = (lyr, ix, iy)
+            if prev_cell is not None and prev_cell != cell:
+                _link_existing(nid, prev_cell, cell)
+            prev_cell = cell
+
+    for vx, vy, nid in existing_vias:
+        tag = nid if nid > 0 else -1
+        vix, viy = to_grid(vx, vy)
+        _link_existing(nid, (0, vix, viy), (1, vix, viy))
+        cur_vb = via_blocked[viy][vix]
+        via_blocked[viy][vix] = tag if cur_vb in {0, tag} else -1
+        for dy_v in (-1, 0, 1):
+            for dx_v in (-1, 0, 1):
+                vx_i, vy_i = vix + dx_v, viy + dy_v
+                if 0 <= vx_i < nx and 0 <= vy_i < ny:
+                    for lyr_v in (0, 1):
+                        cur = occ[lyr_v][vy_i][vx_i]
+                        if cur == 0 or cur == tag:
+                            occ[lyr_v][vy_i][vx_i] = tag
+                        else:
+                            occ[lyr_v][vy_i][vx_i] = -1
 
     # Group pads by net_id (>0)
     nets_to_pads: dict[int, list[_PadTarget]] = {}
@@ -385,11 +466,34 @@ def route_pcb(
     connections_routed = 0
     unrouted_nets: list[str] = []
 
+    def _already_connected(pa: _PadTarget, pb: _PadTarget, nid: int) -> bool:
+        adj = existing_adj.get(nid)
+        if not adj:
+            return False
+        starts = _pad_entry_cells(pa, nid)
+        goals = set(_pad_entry_cells(pb, nid))
+        if not starts or not goals:
+            return False
+        visited: set[tuple[int, int, int]] = set(starts)
+        stack = list(starts)
+        while stack:
+            node = stack.pop()
+            if node in goals:
+                return True
+            for nxt in adj.get(node, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    stack.append(nxt)
+        return False
+
     for nid, plist in routable_nets:
         mst_edges = _prim_mst(plist)
         net_all_ok = True
         for pa, pb in mst_edges:
             connections_total += 1
+            if _already_connected(pa, pb, nid):
+                connections_routed += 1
+                continue
             path = _astar(pa, pb, nid)
             if path is None:
                 net_all_ok = False
@@ -461,22 +565,39 @@ def route_pcb(
         else:
             unrouted_nets.append(net_names.get(nid, f"net_{nid}"))
 
+    if not segments and not vias:
+        if dst_path != src_path:
+            dst_path.write_text(src_path.read_text(encoding="utf-8"), encoding="utf-8")
+        return RouteResult(
+            pcb_path=str(dst_path),
+            engine="circuiter_astar",
+            nets_total=len(routable_nets),
+            nets_routed=nets_routed,
+            connections_total=connections_total,
+            connections_routed=connections_routed,
+            segments_added=0,
+            vias_added=0,
+            unrouted_nets=unrouted_nets,
+        )
+
     # Append routed segments and vias before the final closing ')' of the .kicad_pcb file
     pcb_text = src_path.read_text(encoding="utf-8")
     last_paren = pcb_text.rfind(")")
     if last_paren == -1:
         raise ValueError(f"Malformed .kicad_pcb (missing closing parenthesis): {src_path}")
 
+    seg_offset = len(existing_segments)
+    via_offset = len(existing_vias)
     route_lines: list[str] = []
     for idx, (x1, y1, x2, y2, lyr, nid) in enumerate(segments):
         layer_name = "F.Cu" if lyr == 0 else "B.Cu"
-        seg_uuid = _stable_uuid(f"seg:{idx}:{x1}:{y1}:{x2}:{y2}:{layer_name}:{nid}")
+        seg_uuid = _stable_uuid(f"seg:{seg_offset + idx}:{x1}:{y1}:{x2}:{y2}:{layer_name}:{nid}")
         route_lines.append(
             f'  (segment (start {x1:.3f} {y1:.3f}) (end {x2:.3f} {y2:.3f}) '
             f'(width {track_width_mm:.3f}) (layer "{layer_name}") (net {nid}) (uuid "{seg_uuid}"))'
         )
     for idx, (vx, vy, nid) in enumerate(vias):
-        via_uuid = _stable_uuid(f"via:{idx}:{vx}:{vy}:{nid}")
+        via_uuid = _stable_uuid(f"via:{via_offset + idx}:{vx}:{vy}:{nid}")
         route_lines.append(
             f'  (via (at {vx:.3f} {vy:.3f}) (size {via_size_mm:.3f}) (drill {via_drill_mm:.3f}) '
             f'(layers "F.Cu" "B.Cu") (net {nid}) (uuid "{via_uuid}"))'
