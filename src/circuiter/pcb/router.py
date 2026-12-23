@@ -452,12 +452,16 @@ def route_pcb(
                         cells.append((lyr, ix, iy))
         return cells
 
+    def _halo_radius(width_mm: float) -> int:
+        """Grid cell clearance radius needed around a trace of `width_mm` to keep >= 0.20 mm clearance."""
+        return max(0, math.ceil((width_mm + 0.20) / grid_mm) - 1)
+
     def _astar(
         start_pad: _PadTarget,
         end_pad: _PadTarget,
         nid: int,
         *,
-        wide_clearance: bool = False,
+        clearance_radius: int = 0,
     ) -> Optional[list[tuple[int, int, int]]]:
         start_cells = _pad_entry_cells(start_pad, nid)
         goal_cells = set(_pad_entry_cells(end_pad, nid))
@@ -467,12 +471,15 @@ def route_pcb(
         ex, ey = to_grid(end_pad.x_mm, end_pad.y_mm)
 
         def _has_wide_clearance(lyr_: int, cx_: int, cy_: int) -> bool:
-            if not wide_clearance or (lyr_, cx_, cy_) in goal_cells:
+            if clearance_radius <= 0 or (lyr_, cx_, cy_) in goal_cells:
                 return True
-            for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                ax, ay = cx_ + ddx, cy_ + ddy
-                if 0 <= ax < nx and 0 <= ay < ny and trace_occ[lyr_][ay][ax] not in {0, nid}:
-                    return False
+            for ddy in range(-clearance_radius, clearance_radius + 1):
+                for ddx in range(-clearance_radius, clearance_radius + 1):
+                    if ddx == 0 and ddy == 0:
+                        continue
+                    ax, ay = cx_ + ddx, cy_ + ddy
+                    if 0 <= ax < nx and 0 <= ay < ny and trace_occ[lyr_][ay][ax] not in {0, nid}:
+                        return False
             return True
 
         pq: list[tuple[float, float, int, int, int]] = []
@@ -570,14 +577,14 @@ def route_pcb(
                 connections_routed += 1
                 continue
             desired_w = _width_for_net(nid)
-            wide_mode = desired_w > 0.30
-            path = _astar(pa, pb, nid, wide_clearance=wide_mode)
+            halo_r = _halo_radius(desired_w)
+            path = _astar(pa, pb, nid, clearance_radius=halo_r)
             seg_w = desired_w
-            if path is None and wide_mode:
+            if path is None and desired_w > track_width_mm:
                 # Neck down to signal width if a congested pin escape cannot fit wide power copper
-                path = _astar(pa, pb, nid, wide_clearance=False)
                 seg_w = track_width_mm
-                wide_mode = False
+                halo_r = _halo_radius(seg_w)
+                path = _astar(pa, pb, nid, clearance_radius=halo_r)
             if path is None:
                 net_all_ok = False
                 continue
@@ -589,13 +596,16 @@ def route_pcb(
                     occ[lyr][iy][ix] = nid
                 if trace_occ[lyr][iy][ix] == 0:
                     trace_occ[lyr][iy][ix] = nid
-                if wide_mode:
-                    for dy_p, dx_p in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                        nx_p, ny_p = ix + dx_p, iy + dy_p
-                        if 0 <= nx_p < nx and 0 <= ny_p < ny and trace_occ[lyr][ny_p][nx_p] == 0:
-                            trace_occ[lyr][ny_p][nx_p] = nid
-                            if occ[lyr][ny_p][nx_p] == 0:
-                                occ[lyr][ny_p][nx_p] = nid
+                if halo_r > 0:
+                    for dy_p in range(-halo_r, halo_r + 1):
+                        for dx_p in range(-halo_r, halo_r + 1):
+                            if dx_p == 0 and dy_p == 0:
+                                continue
+                            nx_p, ny_p = ix + dx_p, iy + dy_p
+                            if 0 <= nx_p < nx and 0 <= ny_p < ny and trace_occ[lyr][ny_p][nx_p] == 0:
+                                trace_occ[lyr][ny_p][nx_p] = nid
+                                if occ[lyr][ny_p][nx_p] == 0:
+                                    occ[lyr][ny_p][nx_p] = nid
 
             # Connect exact start pad center to first grid point
             first_l, first_x, first_y = path[0]
