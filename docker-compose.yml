@@ -4,7 +4,8 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "8000:8000"
+      # Bind to localhost by default; terminate TLS in front (Caddy/nginx/cloud proxy) for production
+      - "127.0.0.1:${CIRCUITER_BIND_PORT:-8000}:8000"
     environment:
       CIRCUITER_HOST: "0.0.0.0"
       CIRCUITER_PORT: "8000"
