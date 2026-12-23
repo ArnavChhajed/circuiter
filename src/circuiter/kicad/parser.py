@@ -334,9 +334,9 @@ def _parse_schematic_nets(sheet_trees: list[tuple[Path, list[Any]]]) -> list[Net
     ]
 
 
-def _collect_schematic_trees(root_sch: Path) -> list[tuple[Path, list[Any]]]:
+def _collect_schematic_trees(root_sch: Path, *, root_dir: Path | None = None) -> list[tuple[Path, list[Any]]]:
     """Recursively load a root KiCad schematic and any referenced hierarchical child sheets."""
-    boundary = root_sch.parent.resolve()
+    boundary = (root_dir if root_dir is not None else root_sch.parent).resolve()
     visited: set[Path] = set()
     trees: list[tuple[Path, list[Any]]] = []
 
