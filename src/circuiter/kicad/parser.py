@@ -336,11 +336,14 @@ def _parse_schematic_nets(sheet_trees: list[tuple[Path, list[Any]]]) -> list[Net
 
 def _collect_schematic_trees(root_sch: Path) -> list[tuple[Path, list[Any]]]:
     """Recursively load a root KiCad schematic and any referenced hierarchical child sheets."""
+    boundary = root_sch.parent.resolve()
     visited: set[Path] = set()
     trees: list[tuple[Path, list[Any]]] = []
 
     def _visit(sch_file: Path) -> None:
         resolved = sch_file.resolve()
+        if boundary not in resolved.parents and resolved != boundary:
+            raise ValueError(f"Hierarchical child sheet escapes project directory: {sch_file}")
         if resolved in visited or not resolved.exists():
             return
         visited.add(resolved)
