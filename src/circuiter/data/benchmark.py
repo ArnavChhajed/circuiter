@@ -340,7 +340,7 @@ def _run_safety_block_task(task: BenchmarkTask) -> BenchmarkTaskResult:
 def _missing_required_parts(components: list, required_parts: list[str]) -> list[str]:
     """Return any required part keywords missing from the given component list."""
     corpus = [
-        f"{c.ref} {c.name} {c.value} {c.footprint} {c.role_simple}".upper()
+        f"{c.ref} {c.name} {c.value} {c.footprint}".upper()
         for c in components
     ]
     missing: list[str] = []
