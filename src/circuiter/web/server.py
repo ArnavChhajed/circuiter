@@ -39,6 +39,7 @@ from circuiter.kicad.sexpr import find_child as find_first, find_children as fin
 from circuiter.parts.jlcsearch import JLCSearchClient
 from circuiter.parts.verified_library import list_verified_parts
 from circuiter.pcb.fab_export import (
+    _sync_placements_from_pcb,
     export_jlcpcb_bom,
     export_jlcpcb_cpl,
     export_jlcpcb_fab_package,
@@ -305,7 +306,8 @@ def create_app(
         if not allow_export:
             fab_dir.mkdir(parents=True, exist_ok=True)
             export_jlcpcb_bom(ir, fab_dir / "bom_jlcpcb.csv")
-            export_jlcpcb_cpl(ir, fab_dir / "cpl_jlcpcb.csv")
+            synced_ir = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir
+            export_jlcpcb_cpl(synced_ir, fab_dir / "cpl_jlcpcb.csv")
             return None
         return export_jlcpcb_fab_package(ir, pcb_path, fab_dir)
 
