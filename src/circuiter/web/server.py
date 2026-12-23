@@ -843,10 +843,10 @@ def create_app(
 
     def _enforce_auth_rate_limit(request: Request, *, limit: int = 30, window_s: float = 60.0) -> None:
         client_ip = (request.client.host if request.client else "unknown") or "unknown"
-        now = time.monotonic()
-        cutoff = now - window_s
         with _auth_rl_lock:
-            stale_ips = [ip for ip, ts in _auth_rl_hits.items() if not ts or ts[-1] < cutoff]
+            now = time.monotonic()
+            cutoff = now - window_s
+            stale_ips = [ip for ip, ts in _auth_rl_hits.items() if not ts or max(ts) < cutoff]
             for ip in stale_ips:
                 del _auth_rl_hits[ip]
             hits = [t for t in _auth_rl_hits.get(client_ip, []) if t >= cutoff]
