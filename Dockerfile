@@ -10,15 +10,18 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CIRCUITER_WORKSPACE=/data/workspace \
     CIRCUITER_REQUIRE_AUTH=1
 
-# Install Python 3, KiCad 8 CLI (for real ERC/DRC/Gerber/GLB export), and headless JRE (for Freerouting)
+# Install Python 3, KiCad 8 CLI (via official KiCad 8 PPA), and headless JRE (for Freerouting)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    software-properties-common \
     python3 \
     python3-pip \
     python3-venv \
-    kicad \
     openjdk-21-jre-headless \
+    && add-apt-repository --yes ppa:kicad/kicad-8.0-releases \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends kicad \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root runtime user and persistent data directory
