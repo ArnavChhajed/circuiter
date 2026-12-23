@@ -252,11 +252,13 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
         if not cc_pins:
             continue
         missing_cc: list[str] = []
+        cc_nets_by_pin: dict[str, str] = {}
         for p in cc_pins:
             net_name = pin_to_net.get((comp.ref, p.number))
             if not net_name:
                 missing_cc.append(p.name)
                 continue
+            cc_nets_by_pin[p.name] = net_name
             has_5k1 = False
             for r_comp, other_net in _resistors_on_net(net_name):
                 ohms = _parse_resistance_ohms(r_comp.value)
@@ -265,6 +267,24 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
                     break
             if not has_5k1:
                 missing_cc.append(p.name)
+        if len(cc_nets_by_pin) >= 2 and len(set(cc_nets_by_pin.values())) < len(cc_nets_by_pin):
+            shared_nets = sorted(set(cc_nets_by_pin.values()))
+            findings.append(
+                CheckFinding(
+                    rule_id="USB_C_CC_PULLDOWNS",
+                    severity="error",
+                    title=f"{comp.ref} CC1 and CC2 pins are shorted together",
+                    message_simple=(
+                        f"USB-C pins {', '.join(sorted(cc_nets_by_pin))} on {comp.ref} share the same net "
+                        f"({', '.join(shared_nets)}). Active/e-marked USB-C cables will fail to power the board "
+                        f"unless CC1 and CC2 each have their own independent 5.1k resistor to GND."
+                    ),
+                    fix_hint="Put CC1 and CC2 on separate nets, each with its own dedicated 5.1k resistor to GND.",
+                    components=[comp.ref],
+                    nets=shared_nets,
+                    datasheet_ref="USB Type-C Specification 2.1, Section 4.11 (Independent Rd = 5.1k on CC1 & CC2)",
+                )
+            )
         if missing_cc:
             findings.append(
                 CheckFinding(
