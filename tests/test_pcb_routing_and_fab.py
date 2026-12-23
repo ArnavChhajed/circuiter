@@ -104,3 +104,82 @@ def test_cli_route_and_export_fab(tmp_path: Path) -> None:
     assert rc_fab == 0
     assert (fab_out / "bom_jlcpcb.csv").exists()
     assert (fab_out / "cpl_jlcpcb.csv").exists()
+
+
+def test_fab_export_blocks_zip_path_traversal_and_preserves_autoplaced_cpl(tmp_path: Path) -> None:
+    import pytest
+
+    ir = build_esp32_c3_sensor_board()
+    # Explicitly strip coordinates to simulate an unplaced IR passed to generate_kicad_project
+    for comp in ir.components:
+        comp.x_mm = None
+        comp.y_mm = None
+    proj = generate_kicad_project(ir, tmp_path / "unplaced_proj")
+
+    # 1. Path traversal via zip_name or project_name must be rejected
+    with pytest.raises(ValueError):
+        export_jlcpcb_fab_package(ir, proj.pcb_path, tmp_path / "fab_bad_zip", zip_name="../evil.zip")
+
+    bad_ir = ir.model_copy(deep=True)
+    bad_ir.project_name = "../../evil_board"
+    with pytest.raises(ValueError):
+        export_jlcpcb_fab_package(bad_ir, proj.pcb_path, tmp_path / "fab_bad_proj")
+
+    # 2. Even if unplaced `ir` is passed to export_jlcpcb_fab_package, CPL must NOT stack parts at (0, 0)
+    pkg = export_jlcpcb_fab_package(ir, proj.pcb_path, tmp_path / "fab_ok")
+    with Path(pkg.cpl_csv).open("r", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))[1:]
+    coords = {(r[3], r[4]) for r in rows}
+    assert len(coords) == len(ir.components)
+    assert ("0.000mm", "0.000mm") not in coords
+
+
+def test_router_idempotent_on_reroute_and_handles_gr_line_and_rotated_pads(tmp_path: Path) -> None:
+    # 1. Re-routing an already routed board must be idempotent (0 duplicate segments/vias)
+    agent = CircuitAgent(provider_name="demo")
+    res = agent.design("3.3V USB-C power board with green status LED", tmp_path / "reroute_board")
+    assert res.succeeded and res.pcb_path is not None
+
+    routed_once = tmp_path / "reroute_board" / "routed_once.kicad_pcb"
+    r1 = route_pcb(res.pcb_path, out_pcb_path=routed_once)
+    assert r1.segments_added > 0
+
+    routed_twice = tmp_path / "reroute_board" / "routed_twice.kicad_pcb"
+    r2 = route_pcb(routed_once, out_pcb_path=routed_twice)
+    assert r2.segments_added == 0
+    assert r2.vias_added == 0
+    assert r2.nets_routed == r2.nets_total
+
+    # 2. Board outlined with gr_line (not gr_rect) + independently rotated pad + fine-pitch shared cell
+    pcb_lines = tmp_path / "line_outline.kicad_pcb"
+    pcb_lines.write_text(
+        """(kicad_pcb (version 20240108) (generator "test")
+  (net 0 "")
+  (net 1 "NET_A")
+  (net 2 "NET_B")
+  (gr_line (start 10 10) (end 40 10) (layer "Edge.Cuts"))
+  (gr_line (start 40 10) (end 40 30) (layer "Edge.Cuts"))
+  (gr_line (start 40 30) (end 10 30) (layer "Edge.Cuts"))
+  (gr_line (start 10 30) (end 10 10) (layer "Edge.Cuts"))
+  (footprint "Test:FP" (layer "F.Cu") (at 15 20 0)
+    (property "Reference" "U1")
+    (pad "1" smd rect (at 0 0 90) (size 4.0 1.0) (layers "F.Cu") (net 1 "NET_A"))
+  )
+  (footprint "Test:FP" (layer "F.Cu") (at 35 20 0)
+    (property "Reference" "U2")
+    (pad "1" smd rect (at 0 0 0) (size 1.0 1.0) (layers "F.Cu") (net 1 "NET_A"))
+  )
+  (footprint "Test:FinePitch" (layer "F.Cu") (at 25 15 0)
+    (property "Reference" "U3")
+    (pad "1" smd rect (at 0 0 0) (size 0.3 0.3) (layers "F.Cu") (net 2 "NET_B"))
+    (pad "2" smd rect (at 0.1 0 0) (size 0.3 0.3) (layers "F.Cu") (net 1 "NET_A"))
+  )
+)
+""",
+        encoding="utf-8",
+    )
+    r_line = route_pcb(pcb_lines)
+    # NET_A connects U1.1 and U2.1 inside the 10..40 x 10..30 outline; U3.2 shares a cell with U3.1 (NET_B)
+    # so the router must refuse to short U3.2 onto U3.1 instead of reporting a bogus short as routed.
+    assert "NET_A" in r_line.unrouted_nets
+
