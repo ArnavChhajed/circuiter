@@ -110,9 +110,9 @@ def estimate_jlcpcb_cost(
     live_client = None
     if live_lookup:
         try:
-            from circuiter.parts.jlc_client import JLCPCBClient
+            from circuiter.parts.jlcsearch import JLCSearchClient
 
-            live_client = JLCPCBClient()
+            live_client = JLCSearchClient()
         except Exception:
             live_client = None
 
@@ -133,58 +133,62 @@ def estimate_jlcpcb_cost(
     feeder_total = 0.0
     parts_total = 0.0
 
-    for (_, val, fp), comps in sorted(groups.items(), key=lambda kv: kv[1][0].ref):
-        sample = comps[0]
-        lcsc = sample.sourcing.lcsc_part
-        is_basic = sample.sourcing.jlcpcb_basic
-        unit_price = sample.sourcing.unit_price_usd
+    try:
+        for (_, val, fp), comps in sorted(groups.items(), key=lambda kv: kv[1][0].ref):
+            sample = comps[0]
+            lcsc = sample.sourcing.lcsc_part
+            is_basic = sample.sourcing.jlcpcb_basic
+            unit_price = sample.sourcing.unit_price_usd
 
-        if live_client is not None and lcsc and (unit_price is None or is_basic is None):
-            try:
-                hits = live_client.search(lcsc, limit=1)
-                if hits:
-                    if unit_price is None and hits[0].price_usd is not None:
-                        unit_price = float(hits[0].price_usd)
-                    if is_basic is None:
-                        is_basic = bool(hits[0].is_basic)
-            except Exception:
-                pass
+            if live_client is not None and lcsc and (unit_price is None or is_basic is None):
+                try:
+                    hits = live_client.search_parts(lcsc, limit=1, in_stock_only=False)
+                    if hits:
+                        if unit_price is None and hits[0].unit_price_usd is not None:
+                            unit_price = float(hits[0].unit_price_usd)
+                        if is_basic is None:
+                            is_basic = bool(hits[0].is_basic)
+                except Exception:
+                    pass
 
-        if unit_price is None:
-            unit_price = _default_unit_price(sample.category)
+            if unit_price is None:
+                unit_price = _default_unit_price(sample.category)
 
-        qty_per_board = len(comps)
-        total_qty = qty_per_board * qty
-        parts_sub = round(unit_price * total_qty, 4)
+            qty_per_board = len(comps)
+            total_qty = qty_per_board * qty
+            parts_sub = round(unit_price * total_qty, 4)
 
-        feeder = 0.0
-        if include_assembly:
-            if is_basic is True:
-                basic_types += 1
-            elif is_basic is False:
-                extended_types += 1
-                feeder = EXTENDED_FEEDER_FEE_USD
-            else:
-                unassigned_types += 1
-                if lcsc:
+            feeder = 0.0
+            if include_assembly:
+                if is_basic is True:
+                    basic_types += 1
+                elif is_basic is False:
+                    extended_types += 1
                     feeder = EXTENDED_FEEDER_FEE_USD
+                else:
+                    unassigned_types += 1
+                    if lcsc:
+                        feeder = EXTENDED_FEEDER_FEE_USD
 
-        feeder_total += feeder
-        parts_total += parts_sub
-        line_items.append(
-            CostLineItem(
-                lcsc_part=lcsc,
-                value=val,
-                footprint=fp,
-                refs=[c.ref for c in comps],
-                qty_per_board=qty_per_board,
-                total_qty=total_qty,
-                jlcpcb_basic=is_basic,
-                unit_price_usd=round(float(unit_price), 4),
-                parts_subtotal_usd=round(parts_sub, 2),
-                feeder_fee_usd=round(feeder, 2),
+            feeder_total += feeder
+            parts_total += parts_sub
+            line_items.append(
+                CostLineItem(
+                    lcsc_part=lcsc,
+                    value=val,
+                    footprint=fp,
+                    refs=[c.ref for c in comps],
+                    qty_per_board=qty_per_board,
+                    total_qty=total_qty,
+                    jlcpcb_basic=is_basic,
+                    unit_price_usd=round(float(unit_price), 4),
+                    parts_subtotal_usd=round(parts_sub, 2),
+                    feeder_fee_usd=round(feeder, 2),
+                )
             )
-        )
+    finally:
+        if live_client is not None:
+            live_client.close()
 
     pcb_fab = _estimate_bare_pcb_usd(ir.board.width_mm, ir.board.height_mm, ir.board.layers, qty)
     smt_setup = SMT_SETUP_FEE_USD if include_assembly and line_items else 0.0
