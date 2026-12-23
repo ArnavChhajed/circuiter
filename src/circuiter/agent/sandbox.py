@@ -16,6 +16,7 @@ import threading
 from typing import Any, Optional
 
 from circuiter.builder.api import CircuitBuilder
+from circuiter.builder.blocks import ALL_BLOCKS
 from circuiter.ir.schema import CircuitIR, PartSourcing, PinElectricalType, PinSpec
 from circuiter.parts.verified_library import list_verified_parts, resolve_verified_part
 
@@ -122,6 +123,7 @@ def execute_builder_code(
         "PartSourcing": PartSourcing,
         "list_verified_parts": list_verified_parts,
         "resolve_verified_part": resolve_verified_part,
+        **ALL_BLOCKS,
     }
     if existing_ir is not None:
         safe_globals["existing_ir"] = existing_ir.model_copy(deep=True)

@@ -114,3 +114,4 @@ circuiter mcp
 - [x] **Day 5:** Datasheet spec checker, opt-in verified trace logger + SFT exporter, and 20-task benchmark suite
 - [x] **Day 6:** Web app (`circuiter serve` — FastAPI backend + interactive browser 2-layer PCB/schematic studio, plain-English "Why" panel, live JLCPCB BOM & part search, PR-style Hardware Diff, and one-click KiCad/Gerber downloads)
 - [x] **Day 7:** JSON-RPC 2.0 MCP server (`circuiter mcp` stdio + FastAPI `POST /mcp` exposing `design_board`, `edit_board`, `route_board`, `review_board`, `run_drc`, `search_parts`, `import_kicad`, `export_board`) + 5-board end-to-end validation suite
+- [x] **Day 8:** Expanded 40+ verified JLCPCB/LCSC part library, 10 reusable verified sub-circuit blocks (`src/circuiter/builder/blocks.py`), and deterministic Datasheet RAG retriever (`circuiter search-datasheets`, `/api/datasheets/search`, MCP `search_datasheets`, and automatic LLM prompt context injection)

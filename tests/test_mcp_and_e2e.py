@@ -186,7 +186,7 @@ def test_mcp_stdio_cli_handshake(tmp_path: Path) -> None:
     assert len(responses) == 2
     assert responses[0]["id"] == 1
     assert responses[0]["result"]["serverInfo"]["name"] == "circuiter-mcp"
-    assert len(responses[1]["result"]["tools"]) == 8
+    assert len(responses[1]["result"]["tools"]) >= 9
 
 
 def test_e2e_five_reference_boards_pass_erc_drc_datasheet_and_fab(tmp_path: Path) -> None:
