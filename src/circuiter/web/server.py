@@ -737,24 +737,35 @@ def create_app(
             sibling_pcbs = [p for p in pcb_files if p.parent.resolve() == sch_src.parent.resolve()]
             pcb_src = next((p for p in sibling_pcbs if p.stem == sch_src.stem), sibling_pcbs[0] if sibling_pcbs else (pcb_files[0] if pcb_files else None))
             try:
-                ir = parse_kicad_project(sch_src, pcb_src)
+                ir = parse_kicad_project(sch_src, pcb_src, root_dir=extract_dir)
             except Exception as exc:
                 raise HTTPException(status_code=422, detail=f"Failed to parse KiCad project: {exc}") from exc
 
-            # Preserve the entire uploaded project tree (child sheets, .kicad_pro, .kicad_pcb) in board root
+            # Sanitize schematic title/project_name so it cannot traverse outside the board directory
+            safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", ir.project_name).strip("._") or "uploaded_board"
+            ir.project_name = safe_name[:80]
+
+            # Preserve the uploaded project tree while skipping Studio-internal paths
+            reserved_top = {"versions", "fab", "uploaded", "state.json", "_gen_fallback"}
             src_root = sch_src.parent
             for item in src_root.rglob("*"):
                 rel = item.relative_to(src_root)
-                target = bdir / rel
+                if not rel.parts or rel.parts[0] in reserved_top or rel.parts[0].startswith("rev_"):
+                    continue
+                target = (bdir / rel).resolve()
+                if bdir.resolve() not in target.parents:
+                    continue
                 if item.is_dir():
                     target.mkdir(parents=True, exist_ok=True)
                 elif item.is_file():
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(item, target)
 
-            target_sch = bdir / f"{ir.project_name}.kicad_sch"
-            target_pcb = bdir / f"{ir.project_name}.kicad_pcb"
-            target_pro = bdir / f"{ir.project_name}.kicad_pro"
+            target_sch = (bdir / f"{ir.project_name}.kicad_sch").resolve()
+            target_pcb = (bdir / f"{ir.project_name}.kicad_pcb").resolve()
+            target_pro = (bdir / f"{ir.project_name}.kicad_pro").resolve()
+            if bdir.resolve() not in (target_sch.parent, target_pcb.parent, target_pro.parent):
+                raise HTTPException(status_code=400, detail="Invalid sanitized project name.")
             if not target_sch.exists():
                 shutil.copy2(sch_src, target_sch)
             src_pro = src_root / f"{sch_src.stem}.kicad_pro"
@@ -1103,6 +1114,9 @@ def create_app(
     def restore_board_version(board_id: str, version: int) -> dict[str, Any]:
         with _board_lock(board_id):
             prev_state = _load_state(board_id)
+            known_versions = {int(v["version"]) for v in prev_state.get("versions", []) if "version" in v}
+            if version not in known_versions:
+                raise HTTPException(status_code=404, detail=f"Version v{version} snapshot not found.")
             bdir = _board_dir(board_id)
             vdir = bdir / "versions" / f"v{version}"
             snap_state_path = vdir / "state.json"
