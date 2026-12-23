@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import ast
 import re
+import signal
+import threading
 from typing import Any, Optional
 
 from circuiter.builder.api import CircuitBuilder
@@ -83,6 +85,10 @@ def validate_builder_ast(code: str) -> ast.Module:
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             raise SandboxError("Imports are not allowed in CircuitBuilder sandbox code.")
+        if isinstance(node, ast.While):
+            raise SandboxError("While loops are not allowed in CircuitBuilder sandbox code.")
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            raise SandboxError("Exponentiation operator is not allowed in CircuitBuilder sandbox code.")
         if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
             raise SandboxError(f"Dunder attribute access '{node.attr}' is forbidden in sandbox.")
         if isinstance(node, ast.Name) and node.id.startswith("__"):
@@ -98,6 +104,7 @@ def execute_builder_code(
     raw_code: str,
     *,
     existing_ir: Optional[CircuitIR] = None,
+    timeout_s: float = 5.0,
 ) -> CircuitIR:
     """Execute LLM-generated CircuitBuilder code in a restricted sandbox and return CircuitIR."""
     code = extract_python_code(raw_code)
@@ -120,12 +127,25 @@ def execute_builder_code(
         safe_globals["existing_ir"] = existing_ir.model_copy(deep=True)
 
     safe_locals: dict[str, Any] = {}
+    use_alarm = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread() and timeout_s > 0
+    prev_handler = None
+    if use_alarm:
+        def _timeout_handler(_signum: int, _frame: Any) -> None:
+            raise SandboxError(f"Builder execution timed out after {timeout_s:.1f}s.")
+
+        prev_handler = signal.signal(signal.SIGALRM, _timeout_handler)
+        signal.setitimer(signal.ITIMER_REAL, timeout_s)
     try:
         exec(compile(tree, "<circuiter_agent>", "exec"), safe_globals, safe_locals)
     except SandboxError:
         raise
     except Exception as exc:
         raise SandboxError(f"Builder execution failed ({type(exc).__name__}): {exc}") from exc
+    finally:
+        if use_alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            if prev_handler is not None:
+                signal.signal(signal.SIGALRM, prev_handler)
 
     # Look for explicit `ir`, a `build_circuit()` function, or a `CircuitBuilder` instance
     if isinstance(safe_locals.get("ir"), CircuitIR):
