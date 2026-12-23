@@ -112,7 +112,7 @@ def _infer_rail_voltage(
     if m_dec:
         return float(m_dec.group(1))
     tokens = set(re.split(r"[^A-Z0-9]+", u))
-    if "VBUS" in tokens:
+    if any(t == "VBUS" or (t.startswith("VBUS") and t[4:].isdigit()) for t in tokens):
         return 5.0
     return None
 
