@@ -144,6 +144,36 @@ class CircuitBuilder:
         self._components[ref] = comp
         return comp
 
+    def add_verified_part(
+        self,
+        ref: str,
+        part_key: str,
+        *,
+        value: Optional[str] = None,
+        lcsc_override: Optional[str] = None,
+        role_simple: Optional[str] = None,
+        placement_hint: Optional[str] = None,
+        live_sourcing: bool = False,
+        fetch_footprint: bool = False,
+    ) -> ComponentSpec:
+        """Add a datasheet-verified component from the verified library (optionally with live JLCPCB/EasyEDA data)."""
+        from circuiter.parts.verified_library import resolve_verified_part
+
+        if ref in self._components:
+            raise ValueError(f"Component '{ref}' already exists.")
+        comp = resolve_verified_part(
+            ref=ref,
+            part_key=part_key,
+            value=value,
+            lcsc_override=lcsc_override,
+            role_simple=role_simple,
+            placement_hint=placement_hint,
+            live_sourcing=live_sourcing,
+            fetch_footprint=fetch_footprint,
+        )
+        self._components[ref] = comp
+        return comp
+
     def connect(
         self,
         net_name: str,
