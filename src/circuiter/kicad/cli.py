@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -210,28 +211,32 @@ def export_gerbers(
 ) -> Path:
     """Export JLCPCB-ready 2-layer or 4-layer Gerber files via `kicad-cli pcb export gerbers`."""
     binary = _require_kicad_cli()
+    src = Path(pcb_path)
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
-    # Fill copper pour zones so outer pours and inner 4-layer planes appear in plotted Gerbers
-    fill_pcb_zones(pcb_path)
-    layer_count = layers if layers in {2, 4} else detect_pcb_layer_count(pcb_path)
+    layer_count = layers if layers in {2, 4} else detect_pcb_layer_count(src)
     gerber_layers = (
         "F.Cu,In1.Cu,In2.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"
         if layer_count == 4
         else "F.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"
     )
-    cmd = [
-        binary,
-        "pcb",
-        "export",
-        "gerbers",
-        "--layers",
-        gerber_layers,
-        "-o",
-        str(target) + "/",
-        str(pcb_path),
-    ]
-    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"kicad-cli gerber export failed: {proc.stderr or proc.stdout}")
+    # Fill copper pour zones on a temporary copy so export_gerbers never mutates the caller's source PCB
+    with tempfile.TemporaryDirectory(prefix="circuiter_gerber_") as tmp:
+        plot_pcb = Path(tmp) / src.name
+        shutil.copy2(src, plot_pcb)
+        fill_pcb_zones(plot_pcb)
+        cmd = [
+            binary,
+            "pcb",
+            "export",
+            "gerbers",
+            "--layers",
+            gerber_layers,
+            "-o",
+            str(target) + "/",
+            str(plot_pcb),
+        ]
+        proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"kicad-cli gerber export failed: {proc.stderr or proc.stdout}")
     return target
