@@ -295,17 +295,35 @@ def route_pcb(
                         return False
         return True
 
+    def _pad_entry_cells(pad: _PadTarget, nid: int) -> list[tuple[int, int, int]]:
+        """Return legal (layer, ix, iy) cells touching `pad` that are free or belong to `nid`."""
+        cx, cy = to_grid(pad.x_mm, pad.y_mm)
+        cells: list[tuple[int, int, int]] = []
+        for lyr in sorted(pad.layers):
+            if _can_enter(lyr, cx, cy, nid):
+                cells.append((lyr, cx, cy))
+                continue
+            ix0, iy0 = to_grid(pad.x_mm - pad.w_mm / 2.0, pad.y_mm - pad.h_mm / 2.0)
+            ix1, iy1 = to_grid(pad.x_mm + pad.w_mm / 2.0, pad.y_mm + pad.h_mm / 2.0)
+            for iy in range(iy0, iy1 + 1):
+                for ix in range(ix0, ix1 + 1):
+                    if _can_enter(lyr, ix, iy, nid):
+                        cells.append((lyr, ix, iy))
+        return cells
+
     def _astar(start_pad: _PadTarget, end_pad: _PadTarget, nid: int) -> Optional[list[tuple[int, int, int]]]:
-        sx, sy = to_grid(start_pad.x_mm, start_pad.y_mm)
+        start_cells = _pad_entry_cells(start_pad, nid)
+        goal_cells = set(_pad_entry_cells(end_pad, nid))
+        if not start_cells or not goal_cells:
+            return None
+
         ex, ey = to_grid(end_pad.x_mm, end_pad.y_mm)
-        start_layers = sorted(start_pad.layers)
-        end_layers = set(end_pad.layers)
 
         pq: list[tuple[float, float, int, int, int]] = []
         g_cost: dict[tuple[int, int, int], float] = {}
         parent: dict[tuple[int, int, int], tuple[int, int, int]] = {}
 
-        for sl in start_layers:
+        for sl, sx, sy in start_cells:
             node = (sl, sx, sy)
             g_cost[node] = 0.0
             h = abs(ex - sx) + abs(ey - sy)
@@ -316,7 +334,7 @@ def route_pcb(
 
         while pq and expansions < max_expansions:
             _, g, layer, ix, iy = heapq.heappop(pq)
-            if ix == ex and iy == ey and layer in end_layers:
+            if (layer, ix, iy) in goal_cells:
                 # Reconstruct path
                 path: list[tuple[int, int, int]] = []
                 cur: Optional[tuple[int, int, int]] = (layer, ix, iy)
@@ -335,8 +353,7 @@ def route_pcb(
                 nx_, ny_ = ix + dx, iy + dy
                 if not (0 <= nx_ < nx and 0 <= ny_ < ny):
                     continue
-                is_goal = nx_ == ex and ny_ == ey and layer in end_layers
-                if not is_goal and not _can_enter(layer, nx_, ny_, nid):
+                if not _can_enter(layer, nx_, ny_, nid):
                     continue
                 step = 1.0 if ((layer == 0 and dy == 0) or (layer == 1 and dx == 0)) else 1.3
                 # Slightly reward tapping into existing copper of the same net
