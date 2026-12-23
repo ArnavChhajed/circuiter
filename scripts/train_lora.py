@@ -106,8 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         task_type="CAUSAL_LM",
     )
 
+    has_val = bool(args.val and n_val > 0)
     data_files = {"train": str(args.train)}
-    if args.val and n_val > 0:
+    if has_val:
         data_files["validation"] = str(args.val)
     ds = load_dataset("json", data_files=data_files)
 
@@ -123,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         gradient_checkpointing=True,
         max_length=cfg.max_seq_len,
         logging_steps=5,
+        eval_strategy="epoch" if has_val else "no",
         save_strategy="epoch",
         seed=cfg.seed,
     )
