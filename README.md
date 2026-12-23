@@ -95,6 +95,9 @@ circuiter check out/my_board/*.circuiter.json
 
 # Run the 20-task hardware benchmark (and optionally log verified traces for SFT)
 circuiter benchmark --provider demo --log-traces out/verified_traces.jsonl
+
+# Launch the Circuiter Studio web app (http://127.0.0.1:8000)
+circuiter serve --port 8000
 ```
 
 ---
@@ -106,5 +109,5 @@ circuiter benchmark --provider demo --log-traces out/verified_traces.jsonl
 - [x] **Day 3:** Provider-agnostic LLM agent loop (OpenAI/Anthropic/Gemini + keyless demo mode), AST sandbox, `kicad-cli` ERC/DRC auto-fix loop, plain-English `EXPLANATION.md`, and edit-with-diff CLI
 - [x] **Day 4:** Rule-based PCB placement, 2-layer A* / Freerouting copper autorouter, and JLCPCB Gerber/drill/ZIP/BOM/CPL manufacturing export
 - [x] **Day 5:** Datasheet spec checker, opt-in verified trace logger + SFT exporter, and 20-task benchmark suite
-- [ ] **Day 6:** Web app (FastAPI backend + Next.js/React frontend with schematic/PCB/Gerber viewer, BOM, diff view, "Why" panel)
+- [x] **Day 6:** Web app (`circuiter serve` — FastAPI backend + interactive browser 2-layer PCB/schematic studio, plain-English "Why" panel, live JLCPCB BOM & part search, PR-style Hardware Diff, and one-click KiCad/Gerber downloads)
 - [ ] **Day 7:** MCP server endpoint + end-to-end validation across reference boards

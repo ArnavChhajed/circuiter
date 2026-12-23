@@ -1,0 +1,665 @@
+"""FastAPI backend for the Circuiter web studio.
+
+Exposes REST endpoints for:
+- Prompt-to-board design (`POST /api/design`)
+- Iterative editing with PR-style hardware diffs (`POST /api/boards/{board_id}/edit`)
+- 2-layer copper autorouting (`POST /api/boards/{board_id}/route`)
+- Datasheet & electrical sanity checks (`POST /api/boards/{board_id}/check`)
+- JLCPCB manufacturing package export (`POST /api/boards/{board_id}/export-fab`)
+- Whitelisted artifact downloads (`GET /api/boards/{board_id}/download/{artifact}`)
+- Live JLCPCB/LCSC part search (`GET /api/parts/search`) & verified library (`GET /api/parts/verified`)
+- Static SPA serving from `src/circuiter/web/static/`
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import math
+import re
+import shutil
+import subprocess
+import threading
+import uuid
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from circuiter.agent.loop import CircuitAgent
+from circuiter.checks.datasheet import run_datasheet_checks
+from circuiter.data.traces import TraceLogger
+from circuiter.ir.schema import CircuitIR
+from circuiter.kicad.cli import _require_kicad_cli, run_drc
+from circuiter.kicad.sexpr import find_child as find_first, find_children as find_all, parse_sexpr
+from circuiter.parts.jlcsearch import JLCSearchClient
+from circuiter.parts.verified_library import list_verified_parts
+from circuiter.pcb.fab_export import (
+    _sync_placements_from_pcb,
+    export_jlcpcb_bom,
+    export_jlcpcb_cpl,
+    export_jlcpcb_fab_package,
+)
+from circuiter.pcb.router import route_pcb as autoroute_pcb
+
+_BOARD_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+_STATIC_DIR = Path(__file__).parent / "static"
+
+
+class DesignRequest(BaseModel):
+    prompt: str = Field(..., min_length=3, max_length=2000)
+    provider: str = Field(default="demo")
+    model: Optional[str] = None
+    auto_route: bool = Field(default=True)
+    opt_in_traces: bool = Field(default=False)
+
+
+class EditRequest(BaseModel):
+    instruction: str = Field(..., min_length=3, max_length=2000)
+    provider: str = Field(default="demo")
+    model: Optional[str] = None
+    auto_route: bool = Field(default=True)
+    opt_in_traces: bool = Field(default=False)
+
+
+def _validate_board_id(board_id: str) -> str:
+    if not _BOARD_ID_RE.fullmatch(board_id):
+        raise HTTPException(status_code=400, detail="Invalid board_id format.")
+    return board_id
+
+
+def _serialize_verif(rep: Any) -> Optional[dict[str, Any]]:
+    if rep is None:
+        return None
+    if hasattr(rep, "model_dump"):
+        return rep.model_dump()
+    return {
+        "kind": getattr(rep, "kind", ""),
+        "passed": bool(getattr(rep, "passed", False)),
+        "error_count": int(getattr(rep, "error_count", 0)),
+        "warning_count": int(getattr(rep, "warning_count", 0)),
+        "violations": list(getattr(rep, "violations", [])),
+    }
+
+
+def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
+    """Parse real KiCad `.kicad_pcb` footprints, pads, segments, and vias for browser rendering."""
+    width_mm = ir.board.width_mm
+    height_mm = ir.board.height_mm
+    origin_x = 0.0
+    origin_y = 0.0
+    components_out: list[dict[str, Any]] = []
+    segments_out: list[dict[str, Any]] = []
+    vias_out: list[dict[str, Any]] = []
+
+    ir_by_ref = {c.ref: c for c in ir.components}
+
+    if pcb_path.exists():
+        tree = parse_sexpr(pcb_path.read_text(encoding="utf-8"))
+        # Net id -> name
+        net_names: dict[int, str] = {}
+        for node in find_all(tree, "net"):
+            if len(node) >= 3:
+                try:
+                    net_names[int(node[1])] = str(node[2])
+                except ValueError:
+                    pass
+
+        # Board outline bounds from gr_rect on Edge.Cuts
+        for rect in find_all(tree, "gr_rect"):
+            layer = find_first(rect, "layer")
+            if layer and len(layer) >= 2 and layer[1] == "Edge.Cuts":
+                st = find_first(rect, "start")
+                en = find_first(rect, "end")
+                if st and en and len(st) >= 3 and len(en) >= 3:
+                    x1, y1 = float(st[1]), float(st[2])
+                    x2, y2 = float(en[1]), float(en[2])
+                    origin_x = min(x1, x2)
+                    origin_y = min(y1, y2)
+                    width_mm = abs(x2 - x1)
+                    height_mm = abs(y2 - y1)
+                    break
+
+        # Footprints + absolute rotated pad coordinates
+        for fp in find_all(tree, "footprint"):
+            at = find_first(fp, "at")
+            if not at or len(at) < 3:
+                continue
+            fx, fy = float(at[1]) - origin_x, float(at[2]) - origin_y
+            frot = float(at[3]) if len(at) >= 4 else 0.0
+            rad = math.radians(-frot)
+            cos_r, sin_r = math.cos(rad), math.sin(rad)
+
+            ref = ""
+            for prop in find_all(fp, "property"):
+                if len(prop) >= 3 and prop[1] == "Reference":
+                    ref = str(prop[2])
+                    break
+            if not ref:
+                for ft in find_all(fp, "fp_text"):
+                    if len(ft) >= 3 and ft[1] == "reference":
+                        ref = str(ft[2])
+                        break
+
+            pads_out: list[dict[str, Any]] = []
+            for pad in find_all(fp, "pad"):
+                if len(pad) < 4:
+                    continue
+                pnum = str(pad[1])
+                ptype = str(pad[2])
+                pshape = str(pad[3])
+                pat = find_first(pad, "at")
+                psize = find_first(pad, "size")
+                if not pat or not psize or len(pat) < 3 or len(psize) < 3:
+                    continue
+                lx, ly = float(pat[1]), float(pat[2])
+                ax = fx + lx * cos_r - ly * sin_r
+                ay = fy + lx * sin_r + ly * cos_r
+                pw, ph = float(psize[1]), float(psize[2])
+                if abs(frot % 180.0 - 90.0) < 1e-3:
+                    pw, ph = ph, pw
+                pnet_node = find_first(pad, "net")
+                pnet = str(pnet_node[2]) if (pnet_node and len(pnet_node) >= 3) else ""
+                pdrill = find_first(pad, "drill")
+                drill_mm = float(pdrill[1]) if (pdrill and len(pdrill) >= 2 and pdrill[1] != "oval") else None
+                players = find_first(pad, "layers")
+                layer_str = " ".join(str(x) for x in players[1:]) if players else "F.Cu"
+                pads_out.append(
+                    {
+                        "number": pnum,
+                        "type": ptype,
+                        "shape": pshape,
+                        "x_mm": round(ax, 3),
+                        "y_mm": round(ay, 3),
+                        "width_mm": round(pw, 3),
+                        "height_mm": round(ph, 3),
+                        "net": pnet,
+                        "drill_mm": drill_mm,
+                        "layers": layer_str,
+                    }
+                )
+
+            comp_ir = ir_by_ref.get(ref)
+            components_out.append(
+                {
+                    "ref": ref,
+                    "name": comp_ir.name if comp_ir else ref,
+                    "value": comp_ir.value if comp_ir else "",
+                    "footprint": comp_ir.footprint if comp_ir else "",
+                    "x_mm": round(fx, 3),
+                    "y_mm": round(fy, 3),
+                    "rotation_deg": frot,
+                    "role_simple": comp_ir.role_simple if comp_ir else "",
+                    "lcsc_part": comp_ir.sourcing.lcsc_part if (comp_ir and comp_ir.sourcing) else None,
+                    "jlcpcb_basic": comp_ir.sourcing.jlcpcb_basic if (comp_ir and comp_ir.sourcing) else False,
+                    "unit_price_usd": comp_ir.sourcing.unit_price_usd if (comp_ir and comp_ir.sourcing) else None,
+                    "pads": pads_out,
+                }
+            )
+
+        # Routed copper segments
+        for seg in find_all(tree, "segment"):
+            st = find_first(seg, "start")
+            en = find_first(seg, "end")
+            wd = find_first(seg, "width")
+            ly = find_first(seg, "layer")
+            nt = find_first(seg, "net")
+            if st and en and len(st) >= 3 and len(en) >= 3:
+                net_id = int(nt[1]) if (nt and len(nt) >= 2) else 0
+                segments_out.append(
+                    {
+                        "x1": round(float(st[1]) - origin_x, 3),
+                        "y1": round(float(st[2]) - origin_y, 3),
+                        "x2": round(float(en[1]) - origin_x, 3),
+                        "y2": round(float(en[2]) - origin_y, 3),
+                        "width_mm": float(wd[1]) if (wd and len(wd) >= 2) else 0.25,
+                        "layer": str(ly[1]) if (ly and len(ly) >= 2) else "F.Cu",
+                        "net": net_names.get(net_id, ""),
+                    }
+                )
+
+        # Vias
+        for via in find_all(tree, "via"):
+            at = find_first(via, "at")
+            sz = find_first(via, "size")
+            dr = find_first(via, "drill")
+            nt = find_first(via, "net")
+            if at and len(at) >= 3:
+                net_id = int(nt[1]) if (nt and len(nt) >= 2) else 0
+                vias_out.append(
+                    {
+                        "x": round(float(at[1]) - origin_x, 3),
+                        "y": round(float(at[2]) - origin_y, 3),
+                        "size_mm": float(sz[1]) if (sz and len(sz) >= 2) else 0.6,
+                        "drill_mm": float(dr[1]) if (dr and len(dr) >= 2) else 0.3,
+                        "net": net_names.get(net_id, ""),
+                    }
+                )
+
+    return {
+        "board_width_mm": round(width_mm, 3),
+        "board_height_mm": round(height_mm, 3),
+        "components": components_out,
+        "segments": segments_out,
+        "vias": vias_out,
+        "nets": [
+            {
+                "name": n.name,
+                "is_power": n.is_power,
+                "voltage_v": n.voltage_v,
+                "endpoints": [{"ref": ep.ref, "pin": ep.pin} for ep in n.endpoints],
+            }
+            for n in ir.nets
+        ],
+    }
+
+
+def _find_board_artifacts(board_dir: Path, project_name: str) -> dict[str, Path]:
+    """Locate whitelisted downloadable files inside `board_dir`."""
+    artifacts: dict[str, Path] = {}
+    candidates = {
+        "kicad_sch": board_dir / f"{project_name}.kicad_sch",
+        "kicad_pcb": board_dir / f"{project_name}.kicad_pcb",
+        "ir_json": board_dir / f"{project_name}.circuiter.json",
+        "explanation_md": board_dir / "EXPLANATION.md",
+        "builder_py": board_dir / "builder_code.py",
+        "gerbers_zip": board_dir / "fab" / f"{project_name}_gerbers.zip",
+        "bom_csv": board_dir / "fab" / "bom_jlcpcb.csv",
+        "cpl_csv": board_dir / "fab" / "cpl_jlcpcb.csv",
+    }
+    for key, path in candidates.items():
+        if path.exists() and path.is_file():
+            artifacts[key] = path
+    return artifacts
+
+
+def create_app(
+    *,
+    workspace_dir: Optional[Path] = None,
+    cors_origins: Optional[list[str]] = None,
+) -> FastAPI:
+    """Create and configure the Circuiter FastAPI application."""
+    ws_root = (workspace_dir or (Path.home() / ".cache" / "circuiter" / "web_boards")).resolve()
+    ws_root.mkdir(parents=True, exist_ok=True)
+    trace_file = ws_root / "opt_in_verified_traces.jsonl"
+    _locks_guard = threading.Lock()
+    _board_locks: dict[str, threading.Lock] = {}
+
+    def _board_lock(board_id: str) -> threading.Lock:
+        _validate_board_id(board_id)
+        if not _state_path(board_id).exists():
+            raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
+        with _locks_guard:
+            lock = _board_locks.get(board_id)
+            if lock is None:
+                lock = threading.Lock()
+                _board_locks[board_id] = lock
+            return lock
+
+    def _refresh_fab(ir: CircuitIR, pcb_path: Path, bdir: Path, *, allow_export: bool) -> Any:
+        fab_dir = bdir / "fab"
+        shutil.rmtree(fab_dir, ignore_errors=True)
+        if not allow_export:
+            fab_dir.mkdir(parents=True, exist_ok=True)
+            export_jlcpcb_bom(ir, fab_dir / "bom_jlcpcb.csv")
+            synced_ir = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir
+            export_jlcpcb_cpl(synced_ir, fab_dir / "cpl_jlcpcb.csv")
+            return None
+        return export_jlcpcb_fab_package(ir, pcb_path, fab_dir)
+
+    app = FastAPI(
+        title="Circuiter Studio API",
+        version="0.1.0",
+        description="AI-native PCB design engine with deterministic KiCad generation, verified JLCPCB parts, and plain-English explanations.",
+    )
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
+
+    if _STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    def _board_dir(board_id: str) -> Path:
+        _validate_board_id(board_id)
+        d = (ws_root / board_id).resolve()
+        if d.parent != ws_root:
+            raise HTTPException(status_code=400, detail="Invalid board path.")
+        return d
+
+    def _state_path(board_id: str) -> Path:
+        return _board_dir(board_id) / "state.json"
+
+    def _load_state(board_id: str) -> dict[str, Any]:
+        sp = _state_path(board_id)
+        if not sp.exists():
+            raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
+        return json.loads(sp.read_text(encoding="utf-8"))
+
+    def _save_state(board_id: str, state: dict[str, Any]) -> None:
+        sp = _state_path(board_id)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+    def _build_board_payload(board_id: str, state: dict[str, Any]) -> dict[str, Any]:
+        bdir = _board_dir(board_id)
+        ir = CircuitIR.model_validate(state["ir"])
+        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+        artifacts = _find_board_artifacts(bdir, ir.project_name)
+        return {
+            "board_id": board_id,
+            "created_at": state.get("created_at"),
+            "updated_at": state.get("updated_at"),
+            "version": state.get("version", 1),
+            "provider": state.get("provider", "demo"),
+            "ir": state["ir"],
+            "pcb_geometry": extract_pcb_geometry(pcb_path, ir),
+            "erc": state.get("erc"),
+            "drc": state.get("drc"),
+            "datasheet_report": state.get("datasheet_report"),
+            "route_stats": state.get("route_stats"),
+            "diff": state.get("diff"),
+            "explanation_md": state.get("explanation_md", ""),
+            "builder_code": state.get("builder_code", ""),
+            "history": state.get("history", []),
+            "downloads": {
+                k: f"/api/boards/{board_id}/download/{k}" for k in sorted(artifacts)
+            },
+        }
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        idx = _STATIC_DIR / "index.html"
+        if not idx.exists():
+            return HTMLResponse("<h1>Circuiter Studio API</h1><p>Frontend static files missing.</p>")
+        return HTMLResponse(idx.read_text(encoding="utf-8"))
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        try:
+            exe = _require_kicad_cli()
+            proc = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+            kv = proc.stdout.strip() or None
+        except Exception:
+            kv = None
+        return {"status": "ok", "kicad_version": kv}
+
+    @app.get("/api/boards")
+    def list_boards() -> dict[str, Any]:
+        items: list[dict[str, Any]] = []
+        for child in sorted(ws_root.iterdir(), reverse=True):
+            sp = child / "state.json"
+            if child.is_dir() and _BOARD_ID_RE.fullmatch(child.name) and sp.exists():
+                try:
+                    st = json.loads(sp.read_text(encoding="utf-8"))
+                    ir_data = st.get("ir", {})
+                    items.append(
+                        {
+                            "board_id": child.name,
+                            "project_name": ir_data.get("project_name", ""),
+                            "summary_simple": ir_data.get("summary_simple", ""),
+                            "component_count": len(ir_data.get("components", [])),
+                            "version": st.get("version", 1),
+                            "updated_at": st.get("updated_at"),
+                        }
+                    )
+                except Exception:
+                    continue
+        items.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+        return {"boards": items[:25]}
+
+    @app.get("/api/boards/{board_id}")
+    def get_board(board_id: str) -> dict[str, Any]:
+        state = _load_state(board_id)
+        return _build_board_payload(board_id, state)
+
+    @app.post("/api/design")
+    def design_board(req: DesignRequest) -> dict[str, Any]:
+        board_id = uuid.uuid4().hex[:12]
+        bdir = _board_dir(board_id)
+        bdir.mkdir(parents=True, exist_ok=True)
+
+        logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
+        agent = CircuitAgent(
+            provider_name=req.provider,
+            model=req.model,
+            trace_logger=logger,
+        )
+        res = agent.design(req.prompt, bdir, max_attempts=3)
+        if not res.succeeded or res.ir is None or res.pcb_path is None:
+            err = res.attempts[-1].error if res.attempts else "Design generation failed."
+            raise HTTPException(status_code=422, detail=f"Design failed: {err}")
+
+        pcb_path = Path(res.pcb_path)
+        route_stats = None
+        drc_dict = _serialize_verif(res.drc)
+        routed_cleanly = False
+        if req.auto_route:
+            rr = autoroute_pcb(pcb_path)
+            route_stats = rr.model_dump()
+            drc_after = run_drc(pcb_path)
+            drc_dict = _serialize_verif(drc_after)
+            routed_cleanly = len(rr.unrouted_nets) == 0
+
+        # Export JLCPCB manufacturing package only when board is routed cleanly
+        _refresh_fab(res.ir, pcb_path, bdir, allow_export=routed_cleanly)
+
+        now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+        state = {
+            "board_id": board_id,
+            "created_at": now,
+            "updated_at": now,
+            "version": 1,
+            "provider": res.provider,
+            "ir": res.ir.model_dump(),
+            "erc": _serialize_verif(res.erc),
+            "drc": drc_dict,
+            "datasheet_report": res.datasheet_report.model_dump() if res.datasheet_report else None,
+            "route_stats": route_stats,
+            "diff": None,
+            "explanation_md": res.explanation_md,
+            "builder_code": res.attempts[-1].code if res.attempts else "",
+            "history": [
+                {
+                    "role": "user",
+                    "mode": "design",
+                    "text": req.prompt,
+                    "timestamp": now,
+                },
+                {
+                    "role": "assistant",
+                    "mode": "design",
+                    "text": (
+                        f"Designed `{res.ir.project_name}` ({len(res.ir.components)} parts, "
+                        f"{len(res.ir.nets)} nets) with 0 ERC errors"
+                        + (f" and {route_stats['segments_added']} routed copper traces." if route_stats else ".")
+                    ),
+                    "timestamp": now,
+                },
+            ],
+        }
+        _save_state(board_id, state)
+        return _build_board_payload(board_id, state)
+
+    @app.post("/api/boards/{board_id}/edit")
+    def edit_board(board_id: str, req: EditRequest) -> dict[str, Any]:
+        with _board_lock(board_id):
+            prev_state = _load_state(board_id)
+            before_ir = CircuitIR.model_validate(prev_state["ir"])
+            bdir = _board_dir(board_id)
+
+            # Write new revision into a clean sub-directory then promote files safely
+            next_ver = int(prev_state.get("version", 1)) + 1
+            rev_dir = bdir / f"rev_{next_ver}"
+            rev_dir.mkdir(parents=True, exist_ok=True)
+
+            logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
+            agent = CircuitAgent(
+                provider_name=req.provider,
+                model=req.model,
+                trace_logger=logger,
+            )
+            res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
+            if not res.succeeded or res.ir is None or res.pcb_path is None:
+                err = res.attempts[-1].error if res.attempts else "Edit failed."
+                raise HTTPException(status_code=422, detail=f"Edit failed: {err}")
+
+            rev_pcb_path = Path(res.pcb_path)
+            route_stats = None
+            drc_dict = _serialize_verif(res.drc)
+            routed_cleanly = False
+            if req.auto_route:
+                rr = autoroute_pcb(rev_pcb_path)
+                route_stats = rr.model_dump()
+                drc_after = run_drc(rev_pcb_path)
+                drc_dict = _serialize_verif(drc_after)
+                routed_cleanly = len(rr.unrouted_nets) == 0
+
+            # Copy promoted files to board root & refresh fab export cleanly
+            for fname in (
+                f"{res.ir.project_name}.kicad_pro",
+                f"{res.ir.project_name}.kicad_sch",
+                f"{res.ir.project_name}.kicad_pcb",
+                f"{res.ir.project_name}.circuiter.json",
+                "EXPLANATION.md",
+                "builder_code.py",
+            ):
+                src = rev_dir / fname
+                if src.exists():
+                    (bdir / fname).write_bytes(src.read_bytes())
+
+            _refresh_fab(res.ir, bdir / f"{res.ir.project_name}.kicad_pcb", bdir, allow_export=routed_cleanly)
+
+            now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            added_refs = [c.ref for c in (res.diff.component_changes if res.diff else []) if c.change_type == "added"]
+            history = list(prev_state.get("history", [])) + [
+                {"role": "user", "mode": "edit", "text": req.instruction, "timestamp": now},
+                {
+                    "role": "assistant",
+                    "mode": "edit",
+                    "text": (
+                        f"Updated to v{next_ver}: "
+                        + (f"added {', '.join(added_refs)}" if added_refs else "applied circuit changes")
+                        + (f" ({route_stats['segments_added']} traces routed)." if route_stats else ".")
+                    ),
+                    "timestamp": now,
+                },
+            ]
+
+            state = {
+                **prev_state,
+                "updated_at": now,
+                "version": next_ver,
+                "provider": res.provider,
+                "ir": res.ir.model_dump(),
+                "erc": _serialize_verif(res.erc),
+                "drc": drc_dict,
+                "datasheet_report": res.datasheet_report.model_dump() if res.datasheet_report else None,
+                "route_stats": route_stats,
+                "diff": res.diff.model_dump() if res.diff else None,
+                "explanation_md": res.explanation_md,
+                "builder_code": res.attempts[-1].code if res.attempts else "",
+                "history": history,
+            }
+            _save_state(board_id, state)
+            return _build_board_payload(board_id, state)
+
+    @app.post("/api/boards/{board_id}/route")
+    def route_board(board_id: str) -> dict[str, Any]:
+        with _board_lock(board_id):
+            state = _load_state(board_id)
+            ir = CircuitIR.model_validate(state["ir"])
+            bdir = _board_dir(board_id)
+            pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+            if not pcb_path.exists():
+                raise HTTPException(status_code=404, detail="PCB file not found for board.")
+            rr = autoroute_pcb(pcb_path)
+            drc_after = run_drc(pcb_path)
+            _refresh_fab(ir, pcb_path, bdir, allow_export=(len(rr.unrouted_nets) == 0))
+            state["route_stats"] = rr.model_dump()
+            state["drc"] = _serialize_verif(drc_after)
+            state["updated_at"] = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            _save_state(board_id, state)
+            return _build_board_payload(board_id, state)
+
+    @app.post("/api/boards/{board_id}/check")
+    def check_board(board_id: str) -> dict[str, Any]:
+        state = _load_state(board_id)
+        ir = CircuitIR.model_validate(state["ir"])
+        report = run_datasheet_checks(ir)
+        state["datasheet_report"] = report.model_dump()
+        _save_state(board_id, state)
+        return report.model_dump()
+
+    @app.post("/api/boards/{board_id}/export-fab")
+    def export_fab(board_id: str) -> dict[str, Any]:
+        with _board_lock(board_id):
+            state = _load_state(board_id)
+            ir = CircuitIR.model_validate(state["ir"])
+            bdir = _board_dir(board_id)
+            pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+            pkg = _refresh_fab(ir, pcb_path, bdir, allow_export=True)
+            return {
+                "bom_rows": pkg.bom_line_count,
+                "cpl_rows": pkg.cpl_part_count,
+                "gerber_count": len(pkg.gerber_files),
+                "downloads": {
+                    "gerbers_zip": f"/api/boards/{board_id}/download/gerbers_zip",
+                    "bom_csv": f"/api/boards/{board_id}/download/bom_csv",
+                    "cpl_csv": f"/api/boards/{board_id}/download/cpl_csv",
+                },
+            }
+
+    @app.get("/api/boards/{board_id}/download/{artifact}")
+    def download_artifact(board_id: str, artifact: str) -> FileResponse:
+        state = _load_state(board_id)
+        ir = CircuitIR.model_validate(state["ir"])
+        bdir = _board_dir(board_id)
+        artifacts = _find_board_artifacts(bdir, ir.project_name)
+        if artifact not in artifacts:
+            raise HTTPException(status_code=404, detail=f"Artifact '{artifact}' not available.")
+        path = artifacts[artifact]
+        return FileResponse(path=str(path), filename=path.name)
+
+    @app.get("/api/parts/search")
+    def search_parts(
+        q: str = Query(..., min_length=1, max_length=120),
+        basic_only: bool = Query(default=False),
+        limit: int = Query(default=10, ge=1, le=25),
+    ) -> dict[str, Any]:
+        try:
+            with JLCSearchClient() as client:
+                parts = client.search_parts(q, limit=limit, prefer_basic=True)
+            if basic_only:
+                parts = [p for p in parts if p.jlcpcb_basic]
+            return {"query": q, "parts": [p.model_dump(exclude={"raw"}) for p in parts]}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"JLCPCB search unavailable: {exc}") from exc
+
+    @app.get("/api/parts/verified")
+    def verified_parts() -> dict[str, Any]:
+        parts = list_verified_parts()
+        return {
+            "parts": [
+                {
+                    "key": tmpl.key,
+                    "name": tmpl.name,
+                    "category": tmpl.category,
+                    "value": tmpl.default_value,
+                    "footprint": tmpl.footprint,
+                    "lcsc_part": tmpl.default_lcsc,
+                    "pin_count": len(tmpl.pins),
+                    "datasheet_ref": tmpl.datasheet_ref,
+                }
+                for tmpl in parts
+            ]
+        }
+
+    return app

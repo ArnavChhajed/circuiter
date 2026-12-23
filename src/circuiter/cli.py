@@ -81,6 +81,11 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--limit", type=int, default=None, help="Optional limit on number of tasks to run")
     p_bench.add_argument("--log-traces", type=Path, default=None, help="Optional opt-in JSONL path to log verified training traces")
 
+    p_serve = sub.add_parser("serve", help="Launch the Circuiter web studio (FastAPI + interactive PCB UI).")
+    p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_serve.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    p_serve.add_argument("--workspace", type=Path, default=None, help="Optional directory for saved web boards")
+
     args = parser.parse_args(argv)
 
     if args.command == "parse":
@@ -238,6 +243,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(bench.to_markdown())
         return 0 if bench.passed == bench.total else 1
+
+    if args.command == "serve":
+        import uvicorn
+
+        from circuiter.web import create_app
+
+        app = create_app(workspace_dir=args.workspace)
+        uvicorn.run(app, host=args.host, port=args.port)
+        return 0
 
     return 1
 

@@ -75,6 +75,10 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **Opt-in verified trace logger (`src/circuiter/data/traces.py`):** Enforces `opt_in=False` by default so user designs are never logged without consent. When opted in, logs only ERC/DRC/datasheet-clean traces to JSONL and exports chat-SFT `{"messages": [...]}` JSONL ready for LoRA fine-tuning.
 - **20-task hardware benchmark (`src/circuiter/data/benchmark.py`):** Evaluates 8 from-scratch designs, 6 board edits with diffs, 3 datasheet-error catches, and 3 safety-guardrail rejections in one `circuiter benchmark` run.
 
+### 10. How Day 6's Circuiter Studio Web App Works
+- **FastAPI backend (`src/circuiter/web/server.py`):** Exposes `/api/design`, `/api/boards/{id}/edit`, `/api/boards/{id}/route`, `/api/boards/{id}/check`, `/api/boards/{id}/export-fab`, `/api/boards/{id}/download/{artifact}`, `/api/parts/search`, and `/api/parts/verified` while serializing exact `.kicad_pcb` footprints, rotated pads, `F.Cu`/`B.Cu` segments, and vias for the browser.
+- **Interactive browser studio (`src/circuiter/web/static/`):** Single-command `circuiter serve` UI with zero Node build step—featuring chat-to-board & iterative edit mode, zoom/pan 2-layer PCB canvas with click-to-highlight nets and block schematic view, plain-English "Why" panel, live JLCPCB BOM + stock search, PR-style Hardware Diff view, generated Python `CircuitBuilder` code, and one-click Gerbers/BOM/CPL/KiCad downloads.
+
 
 
 
