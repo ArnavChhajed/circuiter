@@ -69,11 +69,22 @@ class TraceLogger:
             return None
 
         last = result.attempts[-1]
+        erc_ran = result.erc is not None and last.erc_passed is True
+        drc_ran = result.drc is not None
+        ds_ran = result.datasheet_report is not None
         ds_errors = result.datasheet_report.error_count if result.datasheet_report else 0
         ds_warnings = result.datasheet_report.warning_count if result.datasheet_report else 0
         erc_errors = last.erc_errors
         drc_errors = last.drc_layout_errors
-        verified = bool(result.succeeded and erc_errors == 0 and drc_errors == 0 and ds_errors == 0)
+        verified = bool(
+            result.succeeded
+            and erc_ran
+            and drc_ran
+            and ds_ran
+            and erc_errors == 0
+            and drc_errors == 0
+            and ds_errors == 0
+        )
 
         if self.verified_only and not verified:
             return None
