@@ -13,22 +13,25 @@ Exposes REST endpoints for:
 
 from __future__ import annotations
 
+import contextvars
 import datetime as _dt
 import io
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -36,6 +39,7 @@ from circuiter.agent.explainer import explain_circuit_markdown
 from circuiter.agent.loop import CircuitAgent
 from circuiter.checks.datasheet import run_datasheet_checks
 from circuiter.data.traces import TraceLogger
+from circuiter.db.store import LOCAL_USER_ID, DatabaseStore
 from circuiter.ir.schema import CircuitIR
 from circuiter.kicad.cli import (
     _require_kicad_cli,
@@ -61,9 +65,27 @@ from circuiter.pcb.fab_export import (
 from circuiter.pcb.placement import BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
 from circuiter.pcb.render3d import render_pcb_isometric_svg
 from circuiter.pcb.router import route_pcb as autoroute_pcb
+from circuiter.web.auth import SESSION_COOKIE_NAME, extract_auth_token, resolve_request_user
+from circuiter.web.jobs import JobManager, ProgressFn
 
 _BOARD_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 _STATIC_DIR = Path(__file__).parent / "static"
+_CURRENT_USER_ID: contextvars.ContextVar[str] = contextvars.ContextVar("circuiter_user_id", default=LOCAL_USER_ID)
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=8, max_length=256)
+    display_name: Optional[str] = Field(default=None, max_length=80)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class ApiKeyCreateRequest(BaseModel):
+    name: str = Field(default="default", min_length=1, max_length=64)
 
 
 class DesignRequest(BaseModel):
@@ -561,23 +583,51 @@ def create_app(
     *,
     workspace_dir: Optional[Path] = None,
     cors_origins: Optional[list[str]] = None,
+    db_url: Optional[str] = None,
+    require_auth: Optional[bool] = None,
 ) -> FastAPI:
     """Create and configure the Circuiter FastAPI application."""
     ws_root = (workspace_dir or (Path.home() / ".cache" / "circuiter" / "web_boards")).resolve()
     ws_root.mkdir(parents=True, exist_ok=True)
     trace_file = ws_root / "opt_in_verified_traces.jsonl"
+    resolved_db_url = db_url or os.environ.get("DATABASE_URL") or str(ws_root / "circuiter.db")
+    auth_required = (
+        bool(require_auth)
+        if require_auth is not None
+        else os.environ.get("CIRCUITER_REQUIRE_AUTH", "").strip().lower() in {"1", "true", "yes"}
+    )
+    db = DatabaseStore(resolved_db_url)
+    jobs = JobManager(db)
     _locks_guard = threading.Lock()
     _board_locks: dict[str, threading.Lock] = {}
 
-    def _board_lock(board_id: str) -> threading.Lock:
+    def _active_user_id(user_id: Optional[str] = None) -> str:
+        return user_id if user_id is not None else _CURRENT_USER_ID.get()
+
+    def _user_ws_root(user_id: Optional[str] = None) -> Path:
+        uid = _active_user_id(user_id)
+        if uid == LOCAL_USER_ID:
+            return ws_root
+        safe_uid = re.sub(r"[^A-Za-z0-9_-]", "", uid)
+        if not safe_uid:
+            raise HTTPException(status_code=400, detail="Invalid user workspace id.")
+        u_root = (ws_root / "users" / safe_uid).resolve()
+        if (ws_root / "users").resolve() not in u_root.parents:
+            raise HTTPException(status_code=400, detail="Invalid user workspace path.")
+        u_root.mkdir(parents=True, exist_ok=True)
+        return u_root
+
+    def _board_lock(board_id: str, user_id: Optional[str] = None) -> threading.Lock:
         _validate_board_id(board_id)
-        if not _state_path(board_id).exists():
+        uid = _active_user_id(user_id)
+        if not _state_path(board_id, uid).exists():
             raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
+        lock_key = f"{uid}:{board_id}"
         with _locks_guard:
-            lock = _board_locks.get(board_id)
+            lock = _board_locks.get(lock_key)
             if lock is None:
                 lock = threading.Lock()
-                _board_locks[board_id] = lock
+                _board_locks[lock_key] = lock
             return lock
 
     def _kicad_available() -> bool:
@@ -599,37 +649,81 @@ def create_app(
         version="0.1.0",
         description="AI-native PCB design engine with deterministic KiCad generation, verified JLCPCB parts, and plain-English explanations.",
     )
+    app.state.db = db
+    app.state.jobs = jobs
+    app.state.require_auth = auth_required
+
     if cors_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=cors_origins,
-            allow_methods=["GET", "POST"],
-            allow_headers=["Content-Type"],
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Content-Type", "Authorization", "X-API-Key"],
+            allow_credentials=True,
         )
+
+    _PUBLIC_PREFIXES = ("/api/health", "/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/auth/me")
+
+    @app.middleware("http")
+    async def _auth_workspace_middleware(request: Request, call_next: Any) -> Response:
+        path = request.url.path
+        if path.startswith("/api/") or path == "/mcp":
+            is_public = any(path == p or path.startswith(p + "/") for p in _PUBLIC_PREFIXES)
+            try:
+                user = resolve_request_user(request, db, require_auth=(auth_required and not is_public))
+            except HTTPException as exc:
+                if is_public:
+                    # Stale/revoked cookies must never block sign-in, sign-up, sign-out, or /me
+                    user = {
+                        "id": LOCAL_USER_ID,
+                        "email": "local@circuiter.local",
+                        "display_name": "Local Workspace",
+                        "created_at": "",
+                        "authenticated": False,
+                    }
+                else:
+                    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            request.state.user = user
+            tok = _CURRENT_USER_ID.set(str(user["id"]))
+            try:
+                return await call_next(request)
+            finally:
+                _CURRENT_USER_ID.reset(tok)
+        return await call_next(request)
 
     if _STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
-    def _board_dir(board_id: str) -> Path:
+    def _board_dir(board_id: str, user_id: Optional[str] = None) -> Path:
         _validate_board_id(board_id)
-        d = (ws_root / board_id).resolve()
-        if d.parent != ws_root:
+        u_root = _user_ws_root(user_id)
+        d = (u_root / board_id).resolve()
+        if d.parent != u_root:
             raise HTTPException(status_code=400, detail="Invalid board path.")
         return d
 
-    def _state_path(board_id: str) -> Path:
-        return _board_dir(board_id) / "state.json"
+    def _state_path(board_id: str, user_id: Optional[str] = None) -> Path:
+        return _board_dir(board_id, user_id) / "state.json"
 
-    def _load_state(board_id: str) -> dict[str, Any]:
-        sp = _state_path(board_id)
-        if not sp.exists():
+    def _load_state(board_id: str, user_id: Optional[str] = None) -> dict[str, Any]:
+        uid = _active_user_id(user_id)
+        owner = db.get_board_owner(board_id)
+        if owner is not None and owner != uid:
             raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
-        return json.loads(sp.read_text(encoding="utf-8"))
+        sp = _state_path(board_id, uid)
+        if sp.exists():
+            return json.loads(sp.read_text(encoding="utf-8"))
+        db_state = db.get_board(board_id, user_id=uid)
+        if db_state is not None:
+            return db_state
+        raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
 
-    def _save_state(board_id: str, state: dict[str, Any]) -> None:
-        sp = _state_path(board_id)
+    def _save_state(board_id: str, state: dict[str, Any], user_id: Optional[str] = None) -> None:
+        uid = _active_user_id(user_id)
+        sp = _state_path(board_id, uid)
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        db.upsert_board(board_id, uid, state)
 
     def _save_snapshot(board_id: str, state: dict[str, Any], label: str) -> None:
         bdir = _board_dir(board_id)
@@ -713,27 +807,138 @@ def create_app(
 
     @app.get("/api/boards")
     def list_boards() -> dict[str, Any]:
-        items: list[dict[str, Any]] = []
-        for child in sorted(ws_root.iterdir(), reverse=True):
+        uid = _active_user_id()
+        by_id: dict[str, dict[str, Any]] = {}
+        for row in db.list_boards(uid):
+            by_id[str(row["board_id"])] = row
+        u_root = _user_ws_root(uid)
+        for child in sorted(u_root.iterdir(), reverse=True):
             sp = child / "state.json"
             if child.is_dir() and _BOARD_ID_RE.fullmatch(child.name) and sp.exists():
                 try:
                     st = json.loads(sp.read_text(encoding="utf-8"))
-                    ir_data = st.get("ir", {})
-                    items.append(
-                        {
+                    disk_updated = str(st.get("updated_at") or "")
+                    existing = by_id.get(child.name)
+                    if existing is None or disk_updated > str(existing.get("updated_at") or ""):
+                        ir_data = st.get("ir", {})
+                        by_id[child.name] = {
                             "board_id": child.name,
                             "project_name": ir_data.get("project_name", ""),
                             "summary_simple": ir_data.get("summary_simple", ""),
                             "component_count": len(ir_data.get("components", [])),
                             "version": st.get("version", 1),
-                            "updated_at": st.get("updated_at"),
+                            "updated_at": disk_updated,
                         }
-                    )
+                        if existing is not None:
+                            db.upsert_board(child.name, uid, st)
                 except Exception:
                     continue
-        items.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+        items = sorted(by_id.values(), key=lambda x: x.get("updated_at") or "", reverse=True)
         return {"boards": items[:25]}
+
+    # ---- Day 11: Accounts, Sessions, and API Keys ----
+
+    _auth_rl_lock = threading.Lock()
+    _auth_rl_hits: dict[str, list[float]] = {}
+
+    def _enforce_auth_rate_limit(request: Request, *, limit: int = 30, window_s: float = 60.0) -> None:
+        client_ip = (request.client.host if request.client else "unknown") or "unknown"
+        with _auth_rl_lock:
+            now = time.monotonic()
+            cutoff = now - window_s
+            stale_ips = [ip for ip, ts in _auth_rl_hits.items() if not ts or max(ts) < cutoff]
+            for ip in stale_ips:
+                del _auth_rl_hits[ip]
+            hits = [t for t in _auth_rl_hits.get(client_ip, []) if t >= cutoff]
+            if len(hits) >= limit:
+                _auth_rl_hits[client_ip] = hits
+                raise HTTPException(status_code=429, detail="Too many authentication attempts. Try again shortly.")
+            hits.append(now)
+            _auth_rl_hits[client_ip] = hits
+
+    def _is_https_request(request: Request) -> bool:
+        if request.url.scheme == "https":
+            return True
+        fwd = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        return fwd == "https"
+
+    def _require_authenticated_user(request: Request) -> dict[str, Any]:
+        user = getattr(request.state, "user", None)
+        if not user or not user.get("authenticated"):
+            raise HTTPException(status_code=401, detail="Sign in to manage account settings or API keys.")
+        return user
+
+    @app.post("/api/auth/register")
+    def auth_register(req: RegisterRequest, request: Request, response: Response) -> dict[str, Any]:
+        _enforce_auth_rate_limit(request)
+        try:
+            user = db.create_user(req.email, req.password, display_name=req.display_name)
+        except ValueError as exc:
+            msg = str(exc)
+            code = 409 if "already exists" in msg.lower() else 400
+            raise HTTPException(status_code=code, detail=msg) from exc
+        token, expires_at = db.create_session(user["id"])
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            secure=_is_https_request(request),
+            samesite="lax",
+            max_age=60 * 60 * 24 * 14,
+        )
+        return {"user": {**user, "authenticated": True}, "token": token, "expires_at": expires_at}
+
+    @app.post("/api/auth/login")
+    def auth_login(req: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+        _enforce_auth_rate_limit(request)
+        user = db.authenticate_user(req.email, req.password)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Invalid email or password.")
+        token, expires_at = db.create_session(user["id"])
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            secure=_is_https_request(request),
+            samesite="lax",
+            max_age=60 * 60 * 24 * 14,
+        )
+        return {"user": {**user, "authenticated": True}, "token": token, "expires_at": expires_at}
+
+    @app.post("/api/auth/logout")
+    def auth_logout(request: Request, response: Response) -> dict[str, Any]:
+        token, _ = extract_auth_token(request)
+        if token:
+            db.revoke_session(token)
+        response.delete_cookie(key=SESSION_COOKIE_NAME)
+        return {"ok": True}
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request) -> dict[str, Any]:
+        user = getattr(request.state, "user", None) or {
+            "id": LOCAL_USER_ID,
+            "email": "local@circuiter.local",
+            "display_name": "Local Workspace",
+            "authenticated": False,
+        }
+        return {"user": user, "require_auth": auth_required, "db_backend": db.backend}
+
+    @app.get("/api/auth/api-keys")
+    def auth_list_api_keys(request: Request) -> dict[str, Any]:
+        user = _require_authenticated_user(request)
+        return {"api_keys": db.list_api_keys(user["id"])}
+
+    @app.post("/api/auth/api-keys")
+    def auth_create_api_key(req: ApiKeyCreateRequest, request: Request) -> dict[str, Any]:
+        user = _require_authenticated_user(request)
+        return db.create_api_key(user["id"], name=req.name)
+
+    @app.delete("/api/auth/api-keys/{key_id}")
+    def auth_revoke_api_key(key_id: str, request: Request) -> dict[str, Any]:
+        user = _require_authenticated_user(request)
+        if not db.revoke_api_key(user["id"], key_id):
+            raise HTTPException(status_code=404, detail="API key not found or already revoked.")
+        return {"ok": True, "key_id": key_id}
 
     @app.get("/api/boards/{board_id}")
     def get_board(board_id: str) -> dict[str, Any]:
@@ -1495,13 +1700,173 @@ def create_app(
             "results": [h.model_dump() for h in hits],
         }
 
+    # ---- Day 11: Async Background Jobs & Live SSE Progress Streaming ----
+
+    @app.post("/api/jobs/design", status_code=202)
+    def submit_design_job(req: DesignRequest) -> dict[str, Any]:
+        uid = _active_user_id()
+
+        def _worker(progress: ProgressFn) -> dict[str, Any]:
+            tok = _CURRENT_USER_ID.set(uid)
+            try:
+                progress(15, "generating_ir", "Generating circuit IR and KiCad schematic/PCB...")
+                board_id = uuid.uuid4().hex[:12]
+                bdir = _board_dir(board_id, uid)
+                bdir.mkdir(parents=True, exist_ok=True)
+
+                has_kicad = _kicad_available()
+                logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
+                agent = CircuitAgent(
+                    provider_name=req.provider,
+                    model=req.model,
+                    run_kicad_checks=has_kicad,
+                    trace_logger=logger,
+                )
+                res = agent.design(req.prompt, bdir, max_attempts=3)
+                if not res.succeeded or res.ir is None or res.pcb_path is None:
+                    err = res.attempts[-1].error if res.attempts else "Design generation failed."
+                    raise RuntimeError(f"Design failed: {err}")
+
+                pcb_path = Path(res.pcb_path)
+                route_stats = None
+                drc_dict = _serialize_verif(res.drc)
+                routed_cleanly = False
+                if req.auto_route:
+                    progress(65, "routing", "Autorouting copper traces and vias...")
+                    rr = autoroute_pcb(pcb_path)
+                    route_stats = rr.model_dump()
+                    if has_kicad:
+                        progress(80, "drc", "Running KiCad DRC verification...")
+                        drc_after = run_drc(pcb_path)
+                        drc_dict = _serialize_verif(drc_after)
+                    routed_cleanly = len(rr.unrouted_nets) == 0
+
+                progress(90, "fab_export", "Exporting JLCPCB BOM, CPL, and Gerbers...")
+                _refresh_fab(res.ir, pcb_path, bdir, allow_export=routed_cleanly)
+
+                now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+                expl_path = bdir / "EXPLANATION.md"
+                code_path = bdir / "builder_code.py"
+                state: dict[str, Any] = {
+                    "board_id": board_id,
+                    "created_at": now,
+                    "updated_at": now,
+                    "version": 1,
+                    "provider": req.provider,
+                    "ir": res.ir.model_dump(),
+                    "erc": _serialize_verif(res.erc),
+                    "drc": drc_dict,
+                    "datasheet_report": res.datasheet_report.model_dump() if res.datasheet_report else None,
+                    "route_stats": route_stats,
+                    "diff": None,
+                    "pending_edit": None,
+                    "versions": [],
+                    "explanation_md": expl_path.read_text(encoding="utf-8") if expl_path.exists() else "",
+                    "builder_code": code_path.read_text(encoding="utf-8") if code_path.exists() else "",
+                    "history": [
+                        {"role": "user", "mode": "design", "text": req.prompt, "timestamp": now},
+                        {
+                            "role": "assistant",
+                            "mode": "design",
+                            "text": f"Designed '{res.ir.project_name}' with {len(res.ir.components)} parts and {len(res.ir.nets)} nets.",
+                            "timestamp": now,
+                        },
+                    ],
+                }
+                _save_snapshot(board_id, state, f"Initial design: {req.prompt[:60]}")
+                _save_state(board_id, state, uid)
+                return _build_board_payload(board_id, state)
+            finally:
+                _CURRENT_USER_ID.reset(tok)
+
+        job = jobs.submit(user_id=uid, kind="design", fn=_worker, initial_message="Queued board design")
+        return {
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "events_url": f"/api/jobs/{job['job_id']}/events",
+            "status_url": f"/api/jobs/{job['job_id']}",
+        }
+
+    @app.post("/api/jobs/boards/{board_id}/edit", status_code=202)
+    def submit_edit_job(board_id: str, req: EditRequest) -> dict[str, Any]:
+        uid = _active_user_id()
+        # Verify board exists and belongs to current user before queueing
+        _load_state(board_id, uid)
+
+        def _worker(progress: ProgressFn) -> dict[str, Any]:
+            tok = _CURRENT_USER_ID.set(uid)
+            try:
+                progress(20, "editing", "Applying edit instruction and computing hardware diff...")
+                payload = edit_board(board_id, req)
+                progress(92, "finalizing", "Finalizing updated board artifacts...")
+                return payload
+            finally:
+                _CURRENT_USER_ID.reset(tok)
+
+        job = jobs.submit(
+            user_id=uid,
+            kind="edit",
+            board_id=board_id,
+            fn=_worker,
+            initial_message=f"Queued edit for {board_id}",
+        )
+        return {
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "board_id": board_id,
+            "events_url": f"/api/jobs/{job['job_id']}/events",
+            "status_url": f"/api/jobs/{job['job_id']}",
+        }
+
+    @app.get("/api/jobs")
+    def list_user_jobs(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        uid = _active_user_id()
+        return {"jobs": db.list_jobs(uid, limit=limit)}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_user_job(job_id: str) -> dict[str, Any]:
+        uid = _active_user_id()
+        job = db.get_job(job_id, user_id=uid)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+        return job
+
+    @app.get("/api/jobs/{job_id}/events")
+    async def stream_job_events(job_id: str) -> StreamingResponse:
+        uid = _active_user_id()
+        job = db.get_job(job_id, user_id=uid)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+        return StreamingResponse(
+            jobs.stream_sse(job_id),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     from circuiter.mcp.server import CircuiterMCPServer
 
-    mcp_server = CircuiterMCPServer(workspace_dir=ws_root)
+    _mcp_servers: dict[str, CircuiterMCPServer] = {}
+    _mcp_lock = threading.Lock()
+
+    def _get_mcp_server(uid: str) -> CircuiterMCPServer:
+        with _mcp_lock:
+            srv = _mcp_servers.get(uid)
+            if srv is None:
+                srv = CircuiterMCPServer(
+                    workspace_dir=_user_ws_root(uid),
+                    allow_local_import=(not auth_required),
+                )
+                _mcp_servers[uid] = srv
+            return srv
 
     @app.post("/mcp")
     def mcp_rpc(payload: dict[str, Any]) -> Any:
-        resp = mcp_server.handle_jsonrpc(payload)
+        uid = _active_user_id()
+        resp = _get_mcp_server(uid).handle_jsonrpc(payload)
         if resp is None:
             return {"status": "accepted"}
         return resp

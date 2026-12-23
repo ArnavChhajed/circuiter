@@ -99,6 +99,12 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **Staged Hardware Diffs & Version History (`/edit?staged`, `/diff/accept`, `/diff/reject`, `/history`, `/history/{v}/restore`):** Lets users preview edits with a PR-style Hardware Diff before committing, snapshots every revision under `versions/v<N>/`, and supports one-click non-destructive restore.
 - **3D PCB Preview & GLB Export (`src/circuiter/pcb/render3d.py`, `/render3d`, `/model.glb`):** Uses `kicad-cli pcb render` on KiCad 9+ with a zero-GPU isometric 3D SVG renderer fallback (Top/Bottom views with extruded FR-4, copper pours, ENIG pads, and 3D component packages), plus real KiCad 8 `.glb` 3D model download via `kicad-cli pcb export glb`.
 
+### 15. How Day 11's Auth, Database & Async SSE Job Queue Work
+- **SQLite / PostgreSQL Persistence (`src/circuiter/db/store.py`):** Thread-safe `DatabaseStore` defaulting to SQLite WAL (`<workspace>/circuiter.db`) with optional PostgreSQL via `DATABASE_URL` (`--db-url`), storing `users` (salted stdlib `scrypt` password hashes), `sessions` (SHA-256 token hashes), `api_keys` (`circ_...` keys shown once and hashed at rest), `boards`, `jobs`, and append-only `job_events`.
+- **Accounts, API Keys & Per-User Workspaces (`src/circuiter/web/auth.py`, `src/circuiter/web/server.py`):** Supports local zero-auth mode by default and hosted multi-tenant mode via `--require-auth` / `CIRCUITER_REQUIRE_AUTH=1`. Isolates disk workspaces and DB rows per user across Studio REST endpoints and hosted `POST /mcp` (`Authorization: Bearer circ_...` or `X-API-Key`).
+- **Async Background Jobs & Live SSE Streaming (`src/circuiter/web/jobs.py`):** `POST /api/jobs/design` and `POST /api/jobs/boards/{id}/edit` return `202 Accepted` immediately and execute LLM generation, KiCad ERC/DRC, autorouting, and fab exports on a worker pool while streaming live progress events over `GET /api/jobs/{id}/events` (`text/event-stream`) into the Studio progress bar.
+
+
 
 
 

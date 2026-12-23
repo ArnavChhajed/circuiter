@@ -2,6 +2,9 @@
 
 const state = {
   board: null,
+  user: null,
+  requireAuth: false,
+  authMode: "login",
   canvasMode: "pcb",
   side3d: "top",
   dragPartsMode: false,
@@ -47,8 +50,137 @@ async function init() {
     $("pill-kicad").textContent = "API offline";
   }
 
+  await refreshAuthState();
   await refreshBoardList();
   bindEvents();
+}
+
+async function refreshAuthState() {
+  try {
+    const me = await apiFetch("/api/auth/me");
+    state.user = me.user;
+    state.requireAuth = Boolean(me.require_auth);
+    const btn = $("btn-account");
+    if (btn) {
+      btn.textContent = me.user?.authenticated ? (me.user.display_name || me.user.email) : "Account";
+    }
+    renderAccountModal();
+  } catch {
+    // ignore
+  }
+}
+
+function renderAccountModal() {
+  const authForms = $("account-auth-forms");
+  const signedIn = $("account-signed-in");
+  if (!authForms || !signedIn) return;
+  const authed = Boolean(state.user?.authenticated);
+  authForms.classList.toggle("hidden", authed);
+  signedIn.classList.toggle("hidden", !authed);
+  if (authed) {
+    $("account-display-name").textContent = state.user.display_name || state.user.email;
+    $("account-email").textContent = state.user.email || "";
+    refreshApiKeys();
+  } else {
+    const isReg = state.authMode === "register";
+    $("tab-auth-login")?.classList.toggle("active", !isReg);
+    $("tab-auth-register")?.classList.toggle("active", isReg);
+    $("auth-name")?.classList.toggle("hidden", !isReg);
+    if ($("btn-auth-submit")) $("btn-auth-submit").textContent = isReg ? "Create Account" : "Sign In";
+  }
+}
+
+async function refreshApiKeys() {
+  const box = $("apikey-list");
+  if (!box || !state.user?.authenticated) return;
+  try {
+    const data = await apiFetch("/api/auth/api-keys");
+    const keys = data.api_keys || [];
+    if (!keys.length) {
+      box.innerHTML = `<div class="muted">No API keys yet. Create one to authenticate hosted <code>/mcp</code> clients.</div>`;
+      return;
+    }
+    box.innerHTML = keys.map((k) => `
+      <div class="part-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <strong>${escapeHtml(k.name)}</strong> · <code>${escapeHtml(k.key_prefix)}...</code>
+          <div class="muted">${k.revoked_at ? "Revoked" : (k.last_used_at ? "Last used " + escapeHtml(k.last_used_at.slice(0, 16)) : "Unused")}</div>
+        </div>
+        ${k.revoked_at ? "" : `<button class="btn btn-xs" data-revoke-key="${escapeHtml(k.id)}">Revoke</button>`}
+      </div>
+    `).join("");
+    box.querySelectorAll("[data-revoke-key]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await apiFetch(`/api/auth/api-keys/${encodeURIComponent(btn.dataset.revokeKey)}`, { method: "DELETE" });
+        await refreshApiKeys();
+      });
+    });
+  } catch (err) {
+    box.innerHTML = `<div class="muted">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function setJobProgress(visible, pct = 0, msg = "") {
+  const box = $("job-progress");
+  if (!box) return;
+  box.classList.toggle("hidden", !visible);
+  if (visible) {
+    $("job-progress-pct").textContent = `${Math.round(pct)}%`;
+    $("job-progress-msg").textContent = msg || "Working...";
+    $("job-progress-fill").style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  }
+}
+
+async function runJobWithSSE(submitUrl, bodyObj) {
+  setJobProgress(true, 5, "Queued job...");
+  const queued = await apiFetch(submitUrl, {
+    method: "POST",
+    body: JSON.stringify(bodyObj),
+  });
+  return new Promise((resolve, reject) => {
+    const es = new EventSource(queued.events_url);
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      es.close();
+      setJobProgress(false);
+      fn(val);
+    };
+    es.addEventListener("progress", (ev) => {
+      try {
+        const d = JSON.parse(ev.data);
+        setJobProgress(true, d.progress_pct ?? 10, d.message || d.stage || "Running...");
+      } catch {}
+    });
+    es.addEventListener("completed", (ev) => {
+      try {
+        const d = JSON.parse(ev.data);
+        setJobProgress(true, 100, "Done");
+        finish(resolve, d.result);
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+    es.addEventListener("failed", (ev) => {
+      try {
+        const d = JSON.parse(ev.data);
+        finish(reject, new Error(d.error || "Background job failed."));
+      } catch {
+        finish(reject, new Error("Background job failed."));
+      }
+    });
+    es.onerror = async () => {
+      if (settled) return;
+      try {
+        const st = await apiFetch(queued.status_url);
+        if (st.status === "completed") return finish(resolve, st.result);
+        if (st.status === "failed") return finish(reject, new Error(st.error || "Background job failed."));
+      } catch (err) {
+        return finish(reject, err);
+      }
+    };
+  });
 }
 
 async function refreshBoardList() {
@@ -499,14 +631,11 @@ function updateNetBanner() {
 async function runDesign(prompt) {
   setBusy(true, "Build");
   try {
-    const payload = await apiFetch("/api/design", {
-      method: "POST",
-      body: JSON.stringify({
-        prompt,
-        provider: $("provider-select").value,
-        auto_route: $("opt-route").checked,
-        opt_in_traces: $("opt-traces").checked,
-      }),
+    const payload = await runJobWithSSE("/api/jobs/design", {
+      prompt,
+      provider: $("provider-select").value,
+      auto_route: $("opt-route").checked,
+      opt_in_traces: $("opt-traces").checked,
     });
     loadBoard(payload);
   } catch (err) {
@@ -520,15 +649,12 @@ async function runEdit(instruction) {
   if (!state.board) return runDesign(instruction);
   setBusy(true, "Edit Board");
   try {
-    const payload = await apiFetch(`/api/boards/${state.board.board_id}/edit`, {
-      method: "POST",
-      body: JSON.stringify({
-        instruction,
-        provider: $("provider-select").value,
-        auto_route: $("opt-route").checked,
-        opt_in_traces: $("opt-traces").checked,
-        staged: $("opt-stage") ? $("opt-stage").checked : false,
-      }),
+    const payload = await runJobWithSSE(`/api/jobs/boards/${state.board.board_id}/edit`, {
+      instruction,
+      provider: $("provider-select").value,
+      auto_route: $("opt-route").checked,
+      opt_in_traces: $("opt-traces").checked,
+      staged: $("opt-stage") ? $("opt-stage").checked : false,
     });
     loadBoard(payload);
     // Switch inspector to Diff tab so user sees the PR-style hardware diff immediately
@@ -829,6 +955,77 @@ function bindEvents() {
       }
     }
     tip.classList.add("hidden");
+  });
+
+  // Day 11: Account & API Keys Modal
+  $("btn-account")?.addEventListener("click", () => {
+    $("account-modal")?.classList.remove("hidden");
+    $("apikey-created")?.classList.add("hidden");
+    if ($("auth-error")) $("auth-error").textContent = "";
+    renderAccountModal();
+  });
+  $("btn-close-account")?.addEventListener("click", () => {
+    $("account-modal")?.classList.add("hidden");
+  });
+  $("tab-auth-login")?.addEventListener("click", () => {
+    state.authMode = "login";
+    renderAccountModal();
+  });
+  $("tab-auth-register")?.addEventListener("click", () => {
+    state.authMode = "register";
+    renderAccountModal();
+  });
+  $("auth-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("auth-error");
+    if (errEl) errEl.textContent = "";
+    const endpoint = state.authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+    const body = {
+      email: $("auth-email").value.trim(),
+      password: $("auth-password").value,
+    };
+    if (state.authMode === "register") body.display_name = $("auth-name").value.trim() || null;
+    try {
+      await apiFetch(endpoint, { method: "POST", body: JSON.stringify(body) });
+      $("auth-password").value = "";
+      // Reset any board loaded from a previous workspace so prompts don't target a 404 board_id
+      state.board = null;
+      state.highlightedNet = null;
+      $("canvas-empty")?.classList.remove("hidden");
+      $("quick-edits")?.classList.add("hidden");
+      if ($("btn-submit")) $("btn-submit").textContent = "Build";
+      if ($("btn-reroute")) $("btn-reroute").disabled = true;
+      if ($("pcb-svg")) $("pcb-svg").innerHTML = "";
+      await refreshAuthState();
+      await refreshBoardList();
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+    }
+  });
+  $("btn-logout")?.addEventListener("click", async () => {
+    await apiFetch("/api/auth/logout", { method: "POST" });
+    state.board = null;
+    await refreshAuthState();
+    await refreshBoardList();
+  });
+  $("apikey-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = ($("apikey-name").value || "default").trim();
+    try {
+      const created = await apiFetch("/api/auth/api-keys", {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      });
+      $("apikey-name").value = "";
+      const banner = $("apikey-created");
+      if (banner) {
+        banner.innerHTML = `<strong>Copy your new API key now (shown once):</strong><br/><code>${escapeHtml(created.api_key)}</code>`;
+        banner.classList.remove("hidden");
+      }
+      await refreshApiKeys();
+    } catch (err) {
+      alert(err.message);
+    }
   });
 
   $("part-search-form").addEventListener("submit", async (e) => {
