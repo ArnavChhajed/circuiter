@@ -242,8 +242,25 @@ class DemoProvider:
             model=self.model,
         )
 
+    def _extract_design_request(self, prompt: str) -> str:
+        m = re.search(
+            r"for this request:\s*\n(.*?)(?:\n\nUse built-in|\Z)",
+            prompt,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        return m.group(1).strip() if m else prompt.strip()
+
+    def _extract_edit_instruction(self, prompt: str) -> str:
+        m = re.search(
+            r"Edit instruction:\s*\n(.*?)(?:\n\nStart with|\Z)",
+            prompt,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        return m.group(1).strip() if m else prompt.strip()
+
     def _emit_design_code(self, prompt: str) -> str:
-        low = prompt.lower()
+        request = self._extract_design_request(prompt)
+        low = request.lower()
         want_esp32 = any(k in low for k in ("esp32", "wifi", "wi-fi", "ble", "mcu", "microcontroller"))
         want_bme280 = any(k in low for k in ("bme280", "temperature", "humidity", "pressure", "sensor"))
         want_led = any(k in low for k in ("led", "indicator", "status", "blink")) or not (want_esp32 or want_bme280)
@@ -251,7 +268,7 @@ class DemoProvider:
 
         slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:28] or "circuiter_board"
         lines: list[str] = [
-            f'b = CircuitBuilder(project_name="{slug}", summary_simple={prompt!r}, width_mm=50.0, height_mm=35.0)',
+            f'b = CircuitBuilder(project_name="{slug}", summary_simple={request!r}, width_mm=50.0, height_mm=35.0)',
             "",
             "# 1. USB-C 5V power input + CC1/CC2 5.1k pull-down resistors",
             'b.add_verified_part("J1", "usb_c_power_6p")',
@@ -355,12 +372,28 @@ class DemoProvider:
         return "\n".join(lines)
 
     def _emit_edit_code(self, prompt: str) -> str:
-        low = prompt.lower()
+        instruction = self._extract_edit_instruction(prompt)
+        low = instruction.lower()
         lines = [
             "# Start from the existing CircuitIR (`existing_ir`) and apply the requested edit",
             "b = CircuitBuilder.from_ir(existing_ir)",
         ]
-        if any(k in low for k in ("led", "indicator", "status")):
+        if any(k in low for k in ("button", "switch", "reset")):
+            lines.extend(
+                [
+                    'b.add_verified_part("SW_RST", "tactile_switch_4p", role_simple="Added momentary reset push-button.")',
+                    'b.connect("GND", ("SW_RST", "B1"), ("SW_RST", "B2"), is_power=True, voltage_v=0.0)',
+                    'if any(n.name == "ESP_EN" for n in existing_ir.nets):',
+                    '    b.connect("ESP_EN", ("SW_RST", "A1"), ("SW_RST", "A2"))',
+                    '    b.explain("Edit: Reset Button", "Added tactile push-button wired to ESP_EN and GND", "Pressing the button pulls the ESP32-C3 EN pin to ground to cleanly reset the microcontroller.")',
+                    "else:",
+                    '    b.add_verified_part("R_RST_PU", "resistor_0603", value="10k", role_simple="Pulls reset line high until button is pressed.")',
+                    '    b.connect("3V3", ("R_RST_PU", "1"), is_power=True, voltage_v=3.3)',
+                    '    b.connect("RST_BTN", ("R_RST_PU", "2"), ("SW_RST", "A1"), ("SW_RST", "A2"))',
+                    '    b.explain("Edit: Reset Button", "Added tactile push-button with 10k pull-up", "Provides an active-low hardware reset trigger pulled cleanly to 3.3V when idle.")',
+                ]
+            )
+        elif any(k in low for k in ("led", "indicator", "status")):
             lines.extend(
                 [
                     'b.add_verified_part("D_STATUS", "led_0603_green", role_simple="Added green 3.3V status indicator LED.")',
@@ -369,17 +402,6 @@ class DemoProvider:
                     'b.connect("STATUS_LED_A", ("R_STATUS", "2"), ("D_STATUS", "A"), description_simple="Current-limited drive to added status LED")',
                     'b.connect("GND", ("D_STATUS", "K"), is_power=True, voltage_v=0.0)',
                     'b.explain("Edit: Status LED", "Added green 0603 LED + 1k resistor on 3V3", "Gives instant visual confirmation that the 3.3V rail is powered.")',
-                ]
-            )
-        elif any(k in low for k in ("button", "switch", "reset")):
-            lines.extend(
-                [
-                    'b.add_verified_part("SW_RST", "tactile_switch_4p", role_simple="Added momentary reset push-button.")',
-                    'b.add_verified_part("R_RST_PU", "resistor_0603", value="10k", role_simple="Pulls reset line high until button is pressed.")',
-                    'b.connect("3V3", ("R_RST_PU", "1"), is_power=True, voltage_v=3.3)',
-                    'b.connect("RST_BTN", ("R_RST_PU", "2"), ("SW_RST", "A1"), ("SW_RST", "A2"))',
-                    'b.connect("GND", ("SW_RST", "B1"), ("SW_RST", "B2"), is_power=True, voltage_v=0.0)',
-                    'b.explain("Edit: Reset Button", "Added tactile push-button with 10k pull-up", "Provides a hardware reset trigger pulled cleanly to 3.3V when idle.")',
                 ]
             )
         else:
