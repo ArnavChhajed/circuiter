@@ -181,6 +181,53 @@ class PowerRailSpec(BaseModel):
         return value
 
 
+class CopperPourSpec(BaseModel):
+    """A copper pour zone (e.g. GND or 3V3 plane) on a specific copper layer."""
+
+    net_name: str = Field(..., min_length=1)
+    layer: str = Field(default="B.Cu", description="Copper layer: F.Cu, B.Cu, In1.Cu, or In2.Cu.")
+    clearance_mm: float = Field(default=0.30, ge=0.15, le=2.0)
+    thermal_gap_mm: float = Field(default=0.30, ge=0.15, le=2.0)
+    thermal_bridge_mm: float = Field(default=0.40, ge=0.20, le=2.0)
+    edge_inset_mm: float = Field(default=0.50, ge=0.25, le=5.0)
+    priority: int = Field(default=0, ge=0, le=10)
+
+    @field_validator("layer")
+    @classmethod
+    def _validate_layer(cls, value: str) -> str:
+        allowed = {"F.Cu", "B.Cu", "In1.Cu", "In2.Cu"}
+        if value not in allowed:
+            raise ValueError(f"Unsupported copper pour layer {value!r}; expected one of {sorted(allowed)}.")
+        return value
+
+
+class MountingHoleSpec(BaseModel):
+    """Mechanical mounting hole placed on the PCB (relative to board origin in mm)."""
+
+    x_mm: float = Field(..., ge=0.0)
+    y_mm: float = Field(..., ge=0.0)
+    drill_mm: float = Field(default=3.2, ge=1.0, le=8.0, description="Hole drill diameter (3.2mm for M3).")
+    pad_mm: float = Field(default=5.6, ge=1.5, le=12.0, description="Keepout/annular diameter in mm.")
+    plated: bool = Field(default=False, description="False = NPTH (isolated); True = plated through-hole.")
+
+
+class SilkscreenLabelSpec(BaseModel):
+    """Board-level silkscreen text label (relative to board origin in mm)."""
+
+    text: str = Field(..., min_length=1, max_length=120)
+    x_mm: float = Field(..., ge=0.0)
+    y_mm: float = Field(..., ge=0.0)
+    layer: str = Field(default="F.SilkS", description="F.SilkS or B.SilkS.")
+    size_mm: float = Field(default=1.2, ge=0.6, le=5.0)
+
+    @field_validator("layer")
+    @classmethod
+    def _validate_silk_layer(cls, value: str) -> str:
+        if value not in {"F.SilkS", "B.SilkS"}:
+            raise ValueError(f"Silkscreen layer must be 'F.SilkS' or 'B.SilkS', got {value!r}.")
+        return value
+
+
 class BoardSpec(BaseModel):
     """Physical PCB dimensions and fab constraints."""
 
@@ -190,7 +237,19 @@ class BoardSpec(BaseModel):
     thickness_mm: float = Field(default=1.6, gt=0.4, le=3.2)
     min_trace_mm: float = Field(default=0.15, ge=0.09)
     min_clearance_mm: float = Field(default=0.15, ge=0.09)
+    signal_trace_width_mm: float = Field(default=0.25, ge=0.12, le=2.0)
+    power_trace_width_mm: float = Field(default=0.40, ge=0.20, le=3.0)
     fab_profile: str = Field(default="JLCPCB_2L_STD")
+    copper_pours: list[CopperPourSpec] = Field(default_factory=list)
+    mounting_holes: list[MountingHoleSpec] = Field(default_factory=list)
+    silkscreen_labels: list[SilkscreenLabelSpec] = Field(default_factory=list)
+
+    @field_validator("layers")
+    @classmethod
+    def _validate_layers(cls, value: int) -> int:
+        if value not in {2, 4}:
+            raise ValueError(f"Supported PCB layer counts are 2 or 4, got {value}.")
+        return value
 
 
 class DesignDecision(BaseModel):

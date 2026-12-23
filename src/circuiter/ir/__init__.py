@@ -3,13 +3,16 @@ from circuiter.ir.schema import (
     BoardSpec,
     CircuitIR,
     ComponentSpec,
+    CopperPourSpec,
     DesignDecision,
+    MountingHoleSpec,
     NetEndpoint,
     NetSpec,
     PartSourcing,
     PinElectricalType,
     PinSpec,
     PowerRailSpec,
+    SilkscreenLabelSpec,
 )
 
 __all__ = [
@@ -18,7 +21,9 @@ __all__ = [
     "CircuitIR",
     "ComponentChange",
     "ComponentSpec",
+    "CopperPourSpec",
     "DesignDecision",
+    "MountingHoleSpec",
     "NetChange",
     "NetEndpoint",
     "NetSpec",
@@ -26,5 +31,6 @@ __all__ = [
     "PinElectricalType",
     "PinSpec",
     "PowerRailSpec",
+    "SilkscreenLabelSpec",
     "diff_circuits",
 ]

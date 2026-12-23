@@ -26,13 +26,16 @@ from circuiter.ir.schema import (
     BoardSpec,
     CircuitIR,
     ComponentSpec,
+    CopperPourSpec,
     DesignDecision,
+    MountingHoleSpec,
     NetEndpoint,
     NetSpec,
     PartSourcing,
     PinElectricalType,
     PinSpec,
     PowerRailSpec,
+    SilkscreenLabelSpec,
 )
 
 
@@ -70,11 +73,16 @@ class CircuitBuilder:
         self.summary_simple = summary_simple
         self.safety_tags = tags
         self.allow_unverified_pins = allow_unverified_pins
+        resolved_profile = (
+            "JLCPCB_4L_STD"
+            if layers == 4 and fab_profile == "JLCPCB_2L_STD"
+            else fab_profile
+        )
         self.board = BoardSpec(
             width_mm=width_mm,
             height_mm=height_mm,
             layers=layers,
-            fab_profile=fab_profile,
+            fab_profile=resolved_profile,
         )
         self._components: dict[str, ComponentSpec] = {}
         self._nets: dict[str, NetSpec] = {}
@@ -97,6 +105,7 @@ class CircuitBuilder:
             safety_tags=copy.safety_tags,
             allow_unverified_pins=allow_unverified_pins,
         )
+        b.board = copy.board
         for comp in copy.components:
             b._components[comp.ref] = comp
         for net in copy.nets:
@@ -356,6 +365,101 @@ class CircuitBuilder:
         self.connect(power_net, (cap_ref, "1"), is_power=True)
         self.connect(gnd_net, (cap_ref, "2"), is_power=True)
         return cap
+
+    def add_copper_pour(
+        self,
+        net_name: str = "GND",
+        layer: str = "B.Cu",
+        *,
+        clearance_mm: float = 0.30,
+        thermal_gap_mm: float = 0.30,
+        thermal_bridge_mm: float = 0.40,
+        edge_inset_mm: float = 0.50,
+        priority: int = 0,
+    ) -> CopperPourSpec:
+        """Add a copper pour zone (e.g. GND or 3V3 plane) to the PCB."""
+        if layer in {"In1.Cu", "In2.Cu"} and self.board.layers < 4:
+            raise ValueError(
+                f"Copper pour on inner layer '{layer}' requires a 4-layer board "
+                "(call set_4layer_stackup() or initialize with layers=4)."
+            )
+        pour = CopperPourSpec(
+            net_name=net_name,
+            layer=layer,
+            clearance_mm=clearance_mm,
+            thermal_gap_mm=thermal_gap_mm,
+            thermal_bridge_mm=thermal_bridge_mm,
+            edge_inset_mm=edge_inset_mm,
+            priority=priority,
+        )
+        # Replace any existing pour on the same layer+net to stay idempotent
+        self.board.copper_pours = [
+            p for p in self.board.copper_pours if not (p.layer == layer and p.net_name == net_name)
+        ]
+        self.board.copper_pours.append(pour)
+        return pour
+
+    def add_mounting_holes(
+        self,
+        *,
+        hole_diameter_mm: float = 3.2,
+        pad_diameter_mm: float = 5.6,
+        inset_mm: float = 3.5,
+        plated: bool = False,
+    ) -> list[MountingHoleSpec]:
+        """Add 4 corner mechanical mounting holes (default M3 = 3.2mm drill)."""
+        w, h = self.board.width_mm, self.board.height_mm
+        if inset_mm * 2 >= min(w, h):
+            raise ValueError(f"Mounting hole inset {inset_mm}mm is too large for {w}x{h}mm board.")
+        corners = [
+            (round(inset_mm, 2), round(inset_mm, 2)),
+            (round(w - inset_mm, 2), round(inset_mm, 2)),
+            (round(inset_mm, 2), round(h - inset_mm, 2)),
+            (round(w - inset_mm, 2), round(h - inset_mm, 2)),
+        ]
+        holes = [
+            MountingHoleSpec(
+                x_mm=x,
+                y_mm=y,
+                drill_mm=hole_diameter_mm,
+                pad_mm=pad_diameter_mm,
+                plated=plated,
+            )
+            for x, y in corners
+        ]
+        self.board.mounting_holes = holes
+        return holes
+
+    def add_silkscreen_label(
+        self,
+        text: str,
+        *,
+        x_mm: Optional[float] = None,
+        y_mm: Optional[float] = None,
+        layer: str = "F.SilkS",
+        size_mm: float = 1.2,
+    ) -> SilkscreenLabelSpec:
+        """Add a board-level silkscreen text label (defaults to bottom-left margin)."""
+        lx = round(x_mm if x_mm is not None else self.board.width_mm / 2.0, 2)
+        ly = round(y_mm if y_mm is not None else 2.0, 2)
+        label = SilkscreenLabelSpec(text=text, x_mm=lx, y_mm=ly, layer=layer, size_mm=size_mm)
+        self.board.silkscreen_labels.append(label)
+        return label
+
+    def set_4layer_stackup(
+        self,
+        *,
+        gnd_net: str = "GND",
+        power_net: str = "3V3",
+        gnd_layer: str = "In1.Cu",
+        power_layer: str = "In2.Cu",
+    ) -> None:
+        """Upgrade the board to a JLCPCB 4-layer stackup (F.Cu / In1.Cu GND / In2.Cu Power / B.Cu)."""
+        self.board.layers = 4
+        if self.board.fab_profile == "JLCPCB_2L_STD":
+            self.board.fab_profile = "JLCPCB_4L_STD"
+        self.add_copper_pour(gnd_net, gnd_layer)
+        self.add_copper_pour(power_net, power_layer)
 
     def explain(
         self,

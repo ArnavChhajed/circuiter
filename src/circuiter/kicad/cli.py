@@ -149,18 +149,37 @@ def export_netlist(sch_path: str | Path, out_path: str | Path) -> Path:
     return out
 
 
-def export_gerbers(pcb_path: str | Path, out_dir: str | Path) -> Path:
-    """Export standard 2-layer Gerber files via `kicad-cli pcb export gerbers`."""
+def detect_pcb_layer_count(pcb_path: str | Path) -> int:
+    """Return 4 if the KiCad PCB declares inner copper layers (In1.Cu/In2.Cu), else 2."""
+    text = Path(pcb_path).read_text(encoding="utf-8", errors="ignore")
+    if '"In1.Cu"' in text and '"In2.Cu"' in text:
+        return 4
+    return 2
+
+
+def export_gerbers(
+    pcb_path: str | Path,
+    out_dir: str | Path,
+    *,
+    layers: int | None = None,
+) -> Path:
+    """Export JLCPCB-ready 2-layer or 4-layer Gerber files via `kicad-cli pcb export gerbers`."""
     binary = _require_kicad_cli()
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
+    layer_count = layers if layers in {2, 4} else detect_pcb_layer_count(pcb_path)
+    gerber_layers = (
+        "F.Cu,In1.Cu,In2.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"
+        if layer_count == 4
+        else "F.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"
+    )
     cmd = [
         binary,
         "pcb",
         "export",
         "gerbers",
         "--layers",
-        "F.Cu,B.Cu,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts",
+        gerber_layers,
         "-o",
         str(target) + "/",
         str(pcb_path),

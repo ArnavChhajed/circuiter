@@ -88,6 +88,11 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **Reusable verified sub-circuit blocks (`src/circuiter/builder/blocks.py`):** One-call deterministic blocks (`add_usbc_power_input`, `add_ldo_3v3_stage`, `add_i2c_pullups`, `add_status_led`, `add_reset_button`, `add_esp32_c3_core`, `add_bme280_sensor`, `add_qwiic_i2c_port`, `add_oled_display_header`, `add_nmos_low_side_driver`) pre-imported in the agent sandbox so every block passes ERC, DRC, and datasheet checks out of the box.
 - **Datasheet RAG retriever (`src/circuiter/parts/datasheet_rag.py`):** Zero-dependency BM25 retriever with hardware synonym expansion over curated datasheet cards (operating voltages, abs max ratings, required externals, and design gotchas). Automatically injected into `CircuitAgent` prompts and exposed via `circuiter search-datasheets`, `GET /api/datasheets/search`, and MCP `search_datasheets`.
 
+### 13. How Day 9's Production Routing, Copper Pours & 4-Layer PCBs Work
+- **Copper pours, mounting holes & silkscreen (`src/circuiter/ir/schema.py`, `src/circuiter/builder/api.py`, `src/circuiter/kicad/generator.py`):** `CircuitBuilder` exposes `add_copper_pour(...)`, `add_mounting_holes(...)`, `add_silkscreen_label(...)`, and `set_4layer_stackup(...)`. `generator.py` emits KiCad 8 `(zone ...)` pours, `MountingHole` footprints (with auto-placement keepout reservation in `placement.py`), board-level `(gr_text ...)` silkscreen, and 4-layer `(1 "In1.Cu" power)` / `(2 "In2.Cu" power)` stackups.
+- **Net-class trace widths & Freerouting (`src/circuiter/pcb/router.py`):** Power and ground rails (`GND`, `3V3`, `5V`, `VBUS*`, etc.) route at wider copper (`0.40 mm` default) with track-to-track clearance halo tracking (`trace_occ`), while signal nets route at `0.25 mm`, verified with `0` DRC layout errors against KiCad 8.0.9. Supports `freerouting` binary or `FREEROUTING_JAR` with automatic fallback to A*.
+- **4-layer JLCPCB Gerber export (`src/circuiter/kicad/cli.py`, `src/circuiter/pcb/fab_export.py`):** Auto-detects 4-layer boards and exports `In1.Cu`/`In2.Cu` inner copper layers + paste layers alongside outer copper, masks, silkscreen, Edge.Cuts, and Excellon drills into `<project>_gerbers.zip`.
+
 
 
 
