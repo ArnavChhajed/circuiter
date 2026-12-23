@@ -188,11 +188,13 @@ function renderWhyPanel(b) {
     html += `</div>`;
   }
 
-  if (ir.design_decisions && ir.design_decisions.length) {
+  if (ir.decisions && ir.decisions.length) {
     html += `<div class="card"><h4>Why These Engineering Choices Were Made</h4>`;
-    for (const d of ir.design_decisions) {
+    for (const d of ir.decisions) {
       html += `<div class="decision-item"><div class="decision-title">${escapeHtml(d.topic)}</div>` +
-        `<div class="decision-body">${escapeHtml(d.choice_simple)} ${d.why_simple ? "— " + escapeHtml(d.why_simple) : ""}</div></div>`;
+        `<div class="decision-body"><strong>${escapeHtml(d.choice)}</strong>${d.why_simple ? " — " + escapeHtml(d.why_simple) : ""}` +
+        `${d.tradeoffs ? `<div class="muted">Trade-off: ${escapeHtml(d.tradeoffs)}</div>` : ""}` +
+        `${d.datasheet_ref ? `<div class="finding-ref">Ref: ${escapeHtml(d.datasheet_ref)}</div>` : ""}</div></div>`;
     }
     html += `</div>`;
   }
@@ -509,11 +511,22 @@ function bindEvents() {
     const id = e.target.value;
     if (!id) {
       state.board = null;
+      state.highlightedNet = null;
       $("canvas-empty").classList.remove("hidden");
       $("quick-edits").classList.add("hidden");
       $("btn-submit").textContent = "Build";
       $("btn-reroute").disabled = true;
       $("pcb-svg").innerHTML = "";
+      $("dl-gerbers").classList.add("disabled");
+      $("dl-gerbers").href = "#";
+      $("dl-bom").classList.add("disabled");
+      $("dl-bom").href = "#";
+      $("dl-cpl").classList.add("disabled");
+      $("dl-cpl").href = "#";
+      $("dl-pcb").classList.add("disabled");
+      $("dl-pcb").href = "#";
+      $("dl-sch").classList.add("disabled");
+      $("dl-sch").href = "#";
       return;
     }
     const payload = await apiFetch(`/api/boards/${id}`);

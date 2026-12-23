@@ -17,7 +17,9 @@ import datetime as _dt
 import json
 import math
 import re
+import shutil
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -270,23 +272,45 @@ def _find_board_artifacts(board_dir: Path, project_name: str) -> dict[str, Path]
     return artifacts
 
 
-def create_app(*, workspace_dir: Optional[Path] = None) -> FastAPI:
+def create_app(
+    *,
+    workspace_dir: Optional[Path] = None,
+    cors_origins: Optional[list[str]] = None,
+) -> FastAPI:
     """Create and configure the Circuiter FastAPI application."""
     ws_root = (workspace_dir or (Path.home() / ".cache" / "circuiter" / "web_boards")).resolve()
     ws_root.mkdir(parents=True, exist_ok=True)
     trace_file = ws_root / "opt_in_verified_traces.jsonl"
+    _locks_guard = threading.Lock()
+    _board_locks: dict[str, threading.Lock] = {}
+
+    def _board_lock(board_id: str) -> threading.Lock:
+        with _locks_guard:
+            lock = _board_locks.get(board_id)
+            if lock is None:
+                lock = threading.Lock()
+                _board_locks[board_id] = lock
+            return lock
+
+    def _refresh_fab(ir: CircuitIR, pcb_path: Path, bdir: Path, *, allow_export: bool) -> Any:
+        fab_dir = bdir / "fab"
+        shutil.rmtree(fab_dir, ignore_errors=True)
+        if not allow_export:
+            return None
+        return export_jlcpcb_fab_package(ir, pcb_path, fab_dir)
 
     app = FastAPI(
         title="Circuiter Studio API",
         version="0.1.0",
         description="AI-native PCB design engine with deterministic KiCad generation, verified JLCPCB parts, and plain-English explanations.",
     )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
 
     if _STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
@@ -404,14 +428,16 @@ def create_app(*, workspace_dir: Optional[Path] = None) -> FastAPI:
         pcb_path = Path(res.pcb_path)
         route_stats = None
         drc_dict = _serialize_verif(res.drc)
+        routed_cleanly = False
         if req.auto_route:
             rr = autoroute_pcb(pcb_path)
             route_stats = rr.model_dump()
             drc_after = run_drc(pcb_path)
             drc_dict = _serialize_verif(drc_after)
+            routed_cleanly = len(rr.unrouted_nets) == 0
 
-        # Export JLCPCB manufacturing package so download buttons work immediately
-        export_jlcpcb_fab_package(res.ir, pcb_path, bdir / "fab")
+        # Export JLCPCB manufacturing package only when board is routed cleanly
+        _refresh_fab(res.ir, pcb_path, bdir, allow_export=routed_cleanly)
 
         now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
         state = {
@@ -452,100 +478,104 @@ def create_app(*, workspace_dir: Optional[Path] = None) -> FastAPI:
 
     @app.post("/api/boards/{board_id}/edit")
     def edit_board(board_id: str, req: EditRequest) -> dict[str, Any]:
-        prev_state = _load_state(board_id)
-        before_ir = CircuitIR.model_validate(prev_state["ir"])
-        bdir = _board_dir(board_id)
+        with _board_lock(board_id):
+            prev_state = _load_state(board_id)
+            before_ir = CircuitIR.model_validate(prev_state["ir"])
+            bdir = _board_dir(board_id)
 
-        # Write new revision into a clean sub-directory then promote files safely
-        next_ver = int(prev_state.get("version", 1)) + 1
-        rev_dir = bdir / f"rev_{next_ver}"
-        rev_dir.mkdir(parents=True, exist_ok=True)
+            # Write new revision into a clean sub-directory then promote files safely
+            next_ver = int(prev_state.get("version", 1)) + 1
+            rev_dir = bdir / f"rev_{next_ver}"
+            rev_dir.mkdir(parents=True, exist_ok=True)
 
-        logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
-        agent = CircuitAgent(
-            provider_name=req.provider,
-            model=req.model,
-            trace_logger=logger,
-        )
-        res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
-        if not res.succeeded or res.ir is None or res.pcb_path is None:
-            err = res.attempts[-1].error if res.attempts else "Edit failed."
-            raise HTTPException(status_code=422, detail=f"Edit failed: {err}")
+            logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
+            agent = CircuitAgent(
+                provider_name=req.provider,
+                model=req.model,
+                trace_logger=logger,
+            )
+            res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
+            if not res.succeeded or res.ir is None or res.pcb_path is None:
+                err = res.attempts[-1].error if res.attempts else "Edit failed."
+                raise HTTPException(status_code=422, detail=f"Edit failed: {err}")
 
-        rev_pcb_path = Path(res.pcb_path)
-        route_stats = None
-        drc_dict = _serialize_verif(res.drc)
-        if req.auto_route:
-            rr = autoroute_pcb(rev_pcb_path)
-            route_stats = rr.model_dump()
-            drc_after = run_drc(rev_pcb_path)
-            drc_dict = _serialize_verif(drc_after)
+            rev_pcb_path = Path(res.pcb_path)
+            route_stats = None
+            drc_dict = _serialize_verif(res.drc)
+            routed_cleanly = False
+            if req.auto_route:
+                rr = autoroute_pcb(rev_pcb_path)
+                route_stats = rr.model_dump()
+                drc_after = run_drc(rev_pcb_path)
+                drc_dict = _serialize_verif(drc_after)
+                routed_cleanly = len(rr.unrouted_nets) == 0
 
-        # Copy promoted files to board root & refresh fab export
-        for fname in (
-            f"{res.ir.project_name}.kicad_pro",
-            f"{res.ir.project_name}.kicad_sch",
-            f"{res.ir.project_name}.kicad_pcb",
-            f"{res.ir.project_name}.circuiter.json",
-            "EXPLANATION.md",
-            "builder_code.py",
-        ):
-            src = rev_dir / fname
-            if src.exists():
-                (bdir / fname).write_bytes(src.read_bytes())
+            # Copy promoted files to board root & refresh fab export cleanly
+            for fname in (
+                f"{res.ir.project_name}.kicad_pro",
+                f"{res.ir.project_name}.kicad_sch",
+                f"{res.ir.project_name}.kicad_pcb",
+                f"{res.ir.project_name}.circuiter.json",
+                "EXPLANATION.md",
+                "builder_code.py",
+            ):
+                src = rev_dir / fname
+                if src.exists():
+                    (bdir / fname).write_bytes(src.read_bytes())
 
-        export_jlcpcb_fab_package(res.ir, bdir / f"{res.ir.project_name}.kicad_pcb", bdir / "fab")
+            _refresh_fab(res.ir, bdir / f"{res.ir.project_name}.kicad_pcb", bdir, allow_export=routed_cleanly)
 
-        now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
-        added_refs = [c.ref for c in (res.diff.component_changes if res.diff else []) if c.change_type == "added"]
-        history = list(prev_state.get("history", [])) + [
-            {"role": "user", "mode": "edit", "text": req.instruction, "timestamp": now},
-            {
-                "role": "assistant",
-                "mode": "edit",
-                "text": (
-                    f"Updated to v{next_ver}: "
-                    + (f"added {', '.join(added_refs)}" if added_refs else "applied circuit changes")
-                    + (f" ({route_stats['segments_added']} traces routed)." if route_stats else ".")
-                ),
-                "timestamp": now,
-            },
-        ]
+            now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            added_refs = [c.ref for c in (res.diff.component_changes if res.diff else []) if c.change_type == "added"]
+            history = list(prev_state.get("history", [])) + [
+                {"role": "user", "mode": "edit", "text": req.instruction, "timestamp": now},
+                {
+                    "role": "assistant",
+                    "mode": "edit",
+                    "text": (
+                        f"Updated to v{next_ver}: "
+                        + (f"added {', '.join(added_refs)}" if added_refs else "applied circuit changes")
+                        + (f" ({route_stats['segments_added']} traces routed)." if route_stats else ".")
+                    ),
+                    "timestamp": now,
+                },
+            ]
 
-        state = {
-            **prev_state,
-            "updated_at": now,
-            "version": next_ver,
-            "provider": res.provider,
-            "ir": res.ir.model_dump(),
-            "erc": _serialize_verif(res.erc),
-            "drc": drc_dict,
-            "datasheet_report": res.datasheet_report.model_dump() if res.datasheet_report else None,
-            "route_stats": route_stats,
-            "diff": res.diff.model_dump() if res.diff else None,
-            "explanation_md": res.explanation_md,
-            "builder_code": res.attempts[-1].code if res.attempts else "",
-            "history": history,
-        }
-        _save_state(board_id, state)
-        return _build_board_payload(board_id, state)
+            state = {
+                **prev_state,
+                "updated_at": now,
+                "version": next_ver,
+                "provider": res.provider,
+                "ir": res.ir.model_dump(),
+                "erc": _serialize_verif(res.erc),
+                "drc": drc_dict,
+                "datasheet_report": res.datasheet_report.model_dump() if res.datasheet_report else None,
+                "route_stats": route_stats,
+                "diff": res.diff.model_dump() if res.diff else None,
+                "explanation_md": res.explanation_md,
+                "builder_code": res.attempts[-1].code if res.attempts else "",
+                "history": history,
+            }
+            _save_state(board_id, state)
+            return _build_board_payload(board_id, state)
 
     @app.post("/api/boards/{board_id}/route")
     def route_board(board_id: str) -> dict[str, Any]:
-        state = _load_state(board_id)
-        ir = CircuitIR.model_validate(state["ir"])
-        bdir = _board_dir(board_id)
-        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
-        if not pcb_path.exists():
-            raise HTTPException(status_code=404, detail="PCB file not found for board.")
-        rr = autoroute_pcb(pcb_path)
-        drc_after = run_drc(pcb_path)
-        export_jlcpcb_fab_package(ir, pcb_path, bdir / "fab")
-        state["route_stats"] = rr.model_dump()
-        state["drc"] = _serialize_verif(drc_after)
-        state["updated_at"] = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
-        _save_state(board_id, state)
-        return _build_board_payload(board_id, state)
+        with _board_lock(board_id):
+            state = _load_state(board_id)
+            ir = CircuitIR.model_validate(state["ir"])
+            bdir = _board_dir(board_id)
+            pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+            if not pcb_path.exists():
+                raise HTTPException(status_code=404, detail="PCB file not found for board.")
+            rr = autoroute_pcb(pcb_path)
+            drc_after = run_drc(pcb_path)
+            _refresh_fab(ir, pcb_path, bdir, allow_export=(len(rr.unrouted_nets) == 0))
+            state["route_stats"] = rr.model_dump()
+            state["drc"] = _serialize_verif(drc_after)
+            state["updated_at"] = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            _save_state(board_id, state)
+            return _build_board_payload(board_id, state)
 
     @app.post("/api/boards/{board_id}/check")
     def check_board(board_id: str) -> dict[str, Any]:
@@ -558,21 +588,22 @@ def create_app(*, workspace_dir: Optional[Path] = None) -> FastAPI:
 
     @app.post("/api/boards/{board_id}/export-fab")
     def export_fab(board_id: str) -> dict[str, Any]:
-        state = _load_state(board_id)
-        ir = CircuitIR.model_validate(state["ir"])
-        bdir = _board_dir(board_id)
-        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
-        pkg = export_jlcpcb_fab_package(ir, pcb_path, bdir / "fab")
-        return {
-            "bom_rows": pkg.bom_rows,
-            "cpl_rows": pkg.cpl_rows,
-            "gerber_count": len(pkg.gerber_files),
-            "downloads": {
-                "gerbers_zip": f"/api/boards/{board_id}/download/gerbers_zip",
-                "bom_csv": f"/api/boards/{board_id}/download/bom_csv",
-                "cpl_csv": f"/api/boards/{board_id}/download/cpl_csv",
-            },
-        }
+        with _board_lock(board_id):
+            state = _load_state(board_id)
+            ir = CircuitIR.model_validate(state["ir"])
+            bdir = _board_dir(board_id)
+            pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+            pkg = _refresh_fab(ir, pcb_path, bdir, allow_export=True)
+            return {
+                "bom_rows": pkg.bom_line_count,
+                "cpl_rows": pkg.cpl_part_count,
+                "gerber_count": len(pkg.gerber_files),
+                "downloads": {
+                    "gerbers_zip": f"/api/boards/{board_id}/download/gerbers_zip",
+                    "bom_csv": f"/api/boards/{board_id}/download/bom_csv",
+                    "cpl_csv": f"/api/boards/{board_id}/download/cpl_csv",
+                },
+            }
 
     @app.get("/api/boards/{board_id}/download/{artifact}")
     def download_artifact(board_id: str, artifact: str) -> FileResponse:
