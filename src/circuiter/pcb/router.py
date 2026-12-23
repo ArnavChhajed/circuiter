@@ -132,11 +132,17 @@ def _extract_pcb_routing_data(
             if not pad_at or len(pad_at) < 3 or not pad_size or len(pad_size) < 3:
                 continue
             lx, ly = float(pad_at[1]), float(pad_at[2])
+            pad_rot = float(pad_at[3]) if len(pad_at) >= 4 else frot
             rx, ry = _rotate_point(lx, ly, frot)
             bx, by = fx + rx, fy + ry
-            pw, ph = float(pad_size[1]), float(pad_size[2])
-            if abs(frot) % 180 == 90:
-                pw, ph = ph, pw
+            raw_w, raw_h = float(pad_size[1]), float(pad_size[2])
+            if pad_rot % 360 != 0:
+                rad = math.radians(pad_rot)
+                c_a, s_a = abs(math.cos(rad)), abs(math.sin(rad))
+                pw = raw_w * c_a + raw_h * s_a
+                ph = raw_w * s_a + raw_h * c_a
+            else:
+                pw, ph = raw_w, raw_h
 
             layers_node = find_child(pad, "layers")
             layer_strs = {str(x) for x in layers_node[1:]} if layers_node else {"F.Cu"}
