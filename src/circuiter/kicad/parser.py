@@ -374,7 +374,7 @@ def parse_kicad_project(
         raise FileNotFoundError(f"Schematic file not found: {sch_file}")
 
     pcb_file = Path(pcb_path) if pcb_path else sch_file.with_suffix(".kicad_pcb")
-    boundary = Path(root_dir) if root_dir is not None else None
+    boundary = Path(root_dir).resolve() if root_dir is not None else None
     sheet_trees = _collect_schematic_trees(sch_file, root_dir=boundary)
     sch_tree = sheet_trees[0][1]
 
@@ -387,7 +387,8 @@ def parse_kicad_project(
     pcb_nets: list[NetSpec] = []
     pcb_pads: dict[str, list[PadSpec]] = {}
     if pcb_file.exists():
-        board, placements, pcb_nets, pcb_pads = _parse_pcb_metadata(pcb_file)
+        if boundary is None or pcb_file.resolve().is_relative_to(boundary):
+            board, placements, pcb_nets, pcb_pads = _parse_pcb_metadata(pcb_file)
 
     components: list[ComponentSpec] = []
     seen_refs: set[str] = set()
