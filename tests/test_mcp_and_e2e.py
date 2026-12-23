@@ -215,4 +215,4 @@ def test_e2e_five_reference_boards_pass_erc_drc_datasheet_and_fab(tmp_path: Path
             assert any(n.endswith(".drl") for n in names)
 
         assert Path(res["bom_csv"]).read_text(encoding="utf-8").startswith("Comment,Designator,Footprint,LCSC Part #")
-        assert Path(res["cpl_csv"]).read_text(encoding="utf-8").startswith("Designator,Mid X,Mid Y,Layer,Rotation")
+        assert Path(res["cpl_csv"]).read_text(encoding="utf-8").startswith("Designator,Val,Package,Mid X,Mid Y,Rotation,Layer")
