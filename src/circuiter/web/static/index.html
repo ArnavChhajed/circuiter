@@ -25,6 +25,7 @@
     </div>
 
     <div class="export-bar" id="export-bar">
+      <button class="btn btn-sm" id="btn-account" title="Sign in, register, or manage API keys for hosted /mcp">Account</button>
       <button class="btn btn-sm" id="btn-reroute" disabled title="Run 2-layer copper autorouter">Re-Route</button>
       <a class="btn btn-sm btn-accent disabled" id="dl-gerbers" href="#" download>Gerbers ZIP</a>
       <a class="btn btn-sm disabled" id="dl-bom" href="#" download>BOM CSV</a>
@@ -64,6 +65,14 @@
         <span class="muted-label">Quick edits:</span>
         <button class="chip chip-sm" data-edit="Add a green 3.3V status LED indicator">+ Status LED</button>
         <button class="chip chip-sm" data-edit="Add a tactile reset push-button wired to ESP_EN">+ Reset Button</button>
+      </div>
+
+      <div class="job-progress hidden" id="job-progress">
+        <div class="job-progress-meta">
+          <span id="job-progress-msg">Starting...</span>
+          <span id="job-progress-pct">0%</span>
+        </div>
+        <div class="job-progress-track"><div class="job-progress-fill" id="job-progress-fill"></div></div>
       </div>
 
       <form class="chat-form" id="chat-form">
@@ -175,6 +184,47 @@
       </div>
     </section>
   </main>
+
+  <!-- Account & API Keys Modal (Day 11) -->
+  <div class="modal-backdrop hidden" id="account-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <strong>Account &amp; Hosted API Keys</strong>
+        <button class="btn btn-xs" id="btn-close-account">&times;</button>
+      </div>
+      <div id="account-auth-forms">
+        <div class="modal-tabs">
+          <button class="tab-btn active" id="tab-auth-login">Sign In</button>
+          <button class="tab-btn" id="tab-auth-register">Create Account</button>
+        </div>
+        <form id="auth-form" class="modal-form">
+          <input type="text" id="auth-name" class="hidden" placeholder="Display name (optional)" />
+          <input type="email" id="auth-email" required placeholder="Email address" />
+          <input type="password" id="auth-password" required minlength="8" placeholder="Password (min 8 chars)" />
+          <button type="submit" class="btn btn-primary" id="btn-auth-submit">Sign In</button>
+          <div class="muted" id="auth-error"></div>
+        </form>
+      </div>
+      <div id="account-signed-in" class="hidden">
+        <div class="account-summary">
+          <div>
+            <strong id="account-display-name"></strong>
+            <div class="muted" id="account-email"></div>
+          </div>
+          <button class="btn btn-xs" id="btn-logout">Sign Out</button>
+        </div>
+        <div class="api-keys-section">
+          <h4>API Keys (for hosted <code>/mcp</code> &amp; API clients)</h4>
+          <form id="apikey-form" class="search-row">
+            <input type="text" id="apikey-name" placeholder="Key label (e.g. cursor-mcp)" />
+            <button type="submit" class="btn btn-sm btn-primary">Create Key</button>
+          </form>
+          <div id="apikey-created" class="apikey-banner hidden"></div>
+          <div id="apikey-list" class="search-results"></div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

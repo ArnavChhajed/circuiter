@@ -89,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     p_serve.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
     p_serve.add_argument("--workspace", type=Path, default=None, help="Optional directory for saved web boards")
+    p_serve.add_argument("--db-url", default=None, help="SQLite path or PostgreSQL DATABASE_URL (default: <workspace>/circuiter.db)")
+    p_serve.add_argument("--require-auth", action="store_true", help="Require account login or API key for Studio and /mcp")
 
     p_mcp = sub.add_parser("mcp", help="Run the Circuiter JSON-RPC 2.0 MCP server over stdio.")
     p_mcp.add_argument("--workspace", type=Path, default=None, help="Optional directory for saved MCP boards")
@@ -275,7 +277,11 @@ def main(argv: list[str] | None = None) -> int:
 
         from circuiter.web import create_app
 
-        app = create_app(workspace_dir=args.workspace)
+        app = create_app(
+            workspace_dir=args.workspace,
+            db_url=args.db_url,
+            require_auth=True if args.require_auth else None,
+        )
         uvicorn.run(app, host=args.host, port=args.port)
         return 0
 

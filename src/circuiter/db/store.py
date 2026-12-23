@@ -155,6 +155,10 @@ class DatabaseStore:
 
         self._init_schema()
 
+    @property
+    def backend(self) -> str:
+        return "postgres" if self._is_postgres else "sqlite"
+
     def _connect(self) -> Any:
         if self._is_postgres:
             return self._pg_mod.connect(self.db_url, row_factory=self._pg_dict_row)
