@@ -96,6 +96,29 @@ def test_studio_cost_prefab_endpoints_and_security_headers(tmp_path: Path) -> No
     assert prefab_data["fail_count"] == 0
 
 
+def test_prefab_detects_undersized_line_outline_and_blocks_missing_checks(tmp_path: Path) -> None:
+    ir = _make_sample_ir(layers=2)
+    # Without sch/pcb/fab_dir, ready_to_order must be False
+    rep_bare = run_prefab_checklist(ir)
+    assert rep_bare.ready_to_order is False
+
+    # Line-outlined 5x5 mm PCB overrides ir.board dimensions (42x30 mm) and fails BOARD_DIMS
+    tiny_pcb = tmp_path / "tiny.kicad_pcb"
+    tiny_pcb.write_text(
+        '(kicad_pcb (version 20240108) (generator "test")\n'
+        '  (gr_line (start 100 100) (end 105 100) (layer "Edge.Cuts"))\n'
+        '  (gr_line (start 105 100) (end 105 105) (layer "Edge.Cuts"))\n'
+        '  (gr_line (start 105 105) (end 100 105) (layer "Edge.Cuts"))\n'
+        '  (gr_line (start 100 105) (end 100 100) (layer "Edge.Cuts"))\n'
+        ')\n',
+        encoding="utf-8",
+    )
+    rep_tiny = run_prefab_checklist(ir, pcb_path=tiny_pcb)
+    by_id = {c.check_id: c for c in rep_tiny.checks}
+    assert by_id["BOARD_DIMS"].status == "fail"
+    assert rep_tiny.ready_to_order is False
+
+
 def test_sandbox_hardening_blocks_format_classdef_and_huge_range() -> None:
     with pytest.raises(SandboxError, match="format"):
         execute_builder_code('x = "{0.__class__}".format(CircuitBuilder)\n')
@@ -111,8 +134,9 @@ def test_docker_and_github_ci_files_present() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
     compose = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
-    ci_yml = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ci_yml = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
     assert "kicad" in dockerfile and "USER circuiter" in dockerfile and "HEALTHCHECK" in dockerfile
-    assert "circuiter:" in compose and "8000:8000" in compose
+    assert "psycopg[binary]" in dockerfile
+    assert "circuiter:" in compose and "127.0.0.1:" in compose
     assert "kicad-cli --version" in ci_yml and "pytest -q" in ci_yml

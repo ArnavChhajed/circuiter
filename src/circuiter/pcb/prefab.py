@@ -118,6 +118,13 @@ def run_prefab_checklist(
 
     # 4. Board dimensions & JLCPCB fab limits (min 10x10 mm, max 400x500 mm)
     w, h = ir.board.width_mm, ir.board.height_mm
+    if pcb_path and Path(pcb_path).exists():
+        from circuiter.pcb.fab_export import detect_pcb_bounds
+
+        bounds = detect_pcb_bounds(pcb_path)
+        if bounds is not None:
+            w = max(0.0, bounds[2] - bounds[0])
+            h = max(0.0, bounds[3] - bounds[1])
     if 10.0 <= w <= 400.0 and 10.0 <= h <= 500.0:
         checks.append(
             PreFabCheckItem(
@@ -144,7 +151,7 @@ def run_prefab_checklist(
     else:
         checks.append(PreFabCheckItem(check_id="SAFETY_VOLTAGE", title="Low-voltage DC safety scope", status="fail", detail=f"Rail voltage {max_v:.1f}V exceeds 24V DC safety scope."))
 
-    # 6. Fabrication output files check (if fab_dir provided)
+    # 6. Fabrication output files check (required for ready_to_order)
     if fab_dir is not None:
         fd = Path(fab_dir)
         has_gerber_zip = any(fd.glob("*gerbers*.zip")) if fd.exists() else False
@@ -166,14 +173,25 @@ def run_prefab_checklist(
                     detail=f"Missing: {', '.join(missing)}. Run Export Fab before ordering.",
                 )
             )
+    else:
+        checks.append(
+            PreFabCheckItem(
+                check_id="FAB_ARTIFACTS",
+                title="JLCPCB Gerbers + BOM + CPL package",
+                status="warn",
+                detail="No fab package directory provided. Run Export Fab before ordering.",
+            )
+        )
 
     passed_count = sum(1 for c in checks if c.status == "pass")
     warn_count = sum(1 for c in checks if c.status == "warn")
     fail_count = sum(1 for c in checks if c.status == "fail")
+    by_id = {c.check_id: c.status for c in checks}
+    required_passed = all(by_id.get(cid) == "pass" for cid in ("KICAD_ERC", "KICAD_DRC", "FAB_ARTIFACTS"))
 
     return PreFabChecklistReport(
         project_name=ir.project_name,
-        ready_to_order=(fail_count == 0),
+        ready_to_order=(fail_count == 0 and required_passed),
         passed_count=passed_count,
         warn_count=warn_count,
         fail_count=fail_count,
