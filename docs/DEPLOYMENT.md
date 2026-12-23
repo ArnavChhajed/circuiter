@@ -35,7 +35,7 @@ fly deploy
 ## 4. Deploy to Railway
 
 1. Create a new Railway project from your private GitHub repo (`railway.json` configures the Dockerfile build and `/api/health` check).
-2. Attach a persistent Volume mounted at `/data`.
+2. Attach a persistent Volume mounted at `/data` and set `RAILWAY_RUN_UID=0` (required by Railway so mounted volumes are writable by the container; `Dockerfile` automatically binds to Railway's injected `PORT`).
 3. Set `CIRCUITER_REQUIRE_AUTH=1` and your LLM API key(s).
 
 ## 5. Connecting Hosted MCP (Claude Desktop / Cursor / Windsurf)
