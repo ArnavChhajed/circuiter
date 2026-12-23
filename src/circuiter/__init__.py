@@ -1,5 +1,6 @@
 """Circuiter: AI-native PCB design engine with deterministic KiCad generation."""
 
+from circuiter.agent import CircuitAgent, create_provider, explain_circuit_markdown
 from circuiter.builder.api import CircuitBuilder, SafetyViolationError, UnverifiedPinError
 from circuiter.ir.diff import CircuitDiff, diff_circuits
 from circuiter.ir.schema import (
@@ -25,6 +26,7 @@ from circuiter.parts import (
 
 __all__ = [
     "BoardSpec",
+    "CircuitAgent",
     "CircuitBuilder",
     "CircuitDiff",
     "CircuitIR",
