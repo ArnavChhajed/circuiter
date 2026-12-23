@@ -115,6 +115,48 @@ def _serialize_verif(rep: Any) -> Optional[dict[str, Any]]:
     }
 
 
+def _strip_routed_copper_from_pcb(pcb_text: str) -> str:
+    """Remove top-level `(segment ...)` and `(via ...)` blocks before re-routing moved footprints."""
+    n = len(pcb_text)
+    res: list[str] = []
+    cursor = 0
+    i = 0
+    in_str = False
+    esc = False
+    depth = 0
+    drop_start: Optional[int] = None
+    while i < n:
+        ch = pcb_text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            if drop_start is None and depth == 2:
+                head = pcb_text[i : i + 10]
+                if head.startswith(("(segment ", "(segment\n", "(segment\t", "(via ", "(via\n", "(via\t")):
+                    drop_start = i
+        elif ch == ")":
+            if drop_start is not None and depth == 2:
+                res.append(pcb_text[cursor:drop_start])
+                cursor = i + 1
+                drop_start = None
+            depth -= 1
+        i += 1
+    res.append(pcb_text[cursor:])
+    return "".join(res)
+
+
 def _patch_footprint_positions_in_pcb(
     pcb_text: str,
     moves: dict[str, tuple[float, float, Optional[float]]],
@@ -1051,6 +1093,8 @@ def create_app(
 
             if pcb_path.exists():
                 patched = _patch_footprint_positions_in_pcb(pcb_path.read_text(encoding="utf-8"), pcb_moves)
+                if req.auto_route:
+                    patched = _strip_routed_copper_from_pcb(patched)
                 pcb_path.write_text(patched, encoding="utf-8")
                 (bdir / f"{synced.project_name}.circuiter.json").write_text(
                     synced.model_dump_json(indent=2), encoding="utf-8"
