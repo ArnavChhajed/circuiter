@@ -221,12 +221,28 @@ def resolve_verified_part(
 ) -> ComponentSpec:
     """Build a verified ComponentSpec, optionally enriched with live JLCPCB stock & EasyEDA pads."""
     tmpl = get_verified_part(part_key)
-    lcsc = lcsc_override or tmpl.default_lcsc
-    sourcing = PartSourcing(
-        lcsc_part=lcsc,
-        jlcpcb_basic=tmpl.default_basic,
-        unit_price_usd=tmpl.default_price_usd,
+    resolved_value = value or tmpl.default_value
+    value_changed = (
+        value is not None
+        and value.strip().lower() != tmpl.default_value.strip().lower()
     )
+
+    lcsc: Optional[str]
+    if lcsc_override:
+        lcsc = lcsc_override
+        sourcing = PartSourcing(lcsc_part=lcsc)
+    elif value_changed and tmpl.category == "passive":
+        # Do not silently reuse the default value's LCSC part (e.g. 10k C25804 for a 4.7k resistor)
+        lcsc = None
+        sourcing = PartSourcing()
+    else:
+        lcsc = tmpl.default_lcsc
+        sourcing = PartSourcing(
+            lcsc_part=lcsc,
+            jlcpcb_basic=tmpl.default_basic,
+            unit_price_usd=tmpl.default_price_usd,
+        )
+
     pads: list[PadSpec] = []
     footprint_name = tmpl.footprint
 
@@ -234,13 +250,20 @@ def resolve_verified_part(
     jlc = client or (JLCSearchClient() if owns_client else None)
     try:
         if live_sourcing and jlc is not None:
-            cand = jlc.get_part_by_lcsc(lcsc)
+            cand = None
+            if lcsc is not None:
+                cand = jlc.get_part_by_lcsc(lcsc)
+            elif tmpl.category == "passive":
+                pkg = tmpl.footprint.split("_")[-1] if "_" in tmpl.footprint else None
+                matches = jlc.search_parts(resolved_value, package=pkg, limit=3, prefer_basic=True)
+                cand = matches[0] if matches else None
             if cand is not None:
                 sourcing = cand.to_part_sourcing()
+                lcsc = cand.lcsc_part
                 if cand.package:
                     footprint_name = cand.package
 
-        if fetch_footprint and jlc is not None:
+        if fetch_footprint and jlc is not None and lcsc is not None:
             fp = fetch_and_parse_footprint(lcsc, client=jlc, cache_dir=cache_dir)
             if fp.pads:
                 pads = fp.pads
@@ -255,7 +278,7 @@ def resolve_verified_part(
     return ComponentSpec(
         ref=ref,
         name=tmpl.name,
-        value=value or tmpl.default_value,
+        value=resolved_value,
         category=tmpl.category,
         footprint=footprint_name,
         pins=[p.model_copy() for p in tmpl.pins],
