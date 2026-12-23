@@ -72,6 +72,15 @@ def main(argv: list[str] | None = None) -> int:
     p_fab.add_argument("--pcb", type=Path, required=True, help="Path to .kicad_pcb file")
     p_fab.add_argument("-o", "--out-dir", type=Path, required=True, help="Output fabrication package directory")
 
+    p_check = sub.add_parser("check", help="Run datasheet & electrical sanity checks on a .circuiter.json board.")
+    p_check.add_argument("ir_json", type=Path, help="Path to .circuiter.json file")
+
+    p_bench = sub.add_parser("benchmark", help="Run the 20-task Circuiter hardware benchmark suite.")
+    p_bench.add_argument("--provider", default="demo", help="LLM provider: demo, auto, openai, anthropic, gemini")
+    p_bench.add_argument("--model", default=None, help="Optional model override")
+    p_bench.add_argument("--limit", type=int, default=None, help="Optional limit on number of tasks to run")
+    p_bench.add_argument("--log-traces", type=Path, default=None, help="Optional opt-in JSONL path to log verified training traces")
+
     args = parser.parse_args(argv)
 
     if args.command == "parse":
@@ -208,6 +217,27 @@ def main(argv: list[str] | None = None) -> int:
         pkg = export_jlcpcb_fab_package(ir, args.pcb, args.out_dir)
         print(pkg.model_dump_json(indent=2))
         return 0
+
+    if args.command == "check":
+        from circuiter.checks import run_datasheet_checks
+
+        ir = CircuitIR.model_validate_json(args.ir_json.read_text(encoding="utf-8"))
+        report = run_datasheet_checks(ir)
+        print(report.to_markdown())
+        return 0 if report.passed else 1
+
+    if args.command == "benchmark":
+        from circuiter.data import TraceLogger, run_benchmark
+
+        logger = TraceLogger(args.log_traces, opt_in=True) if args.log_traces else None
+        bench = run_benchmark(
+            provider_name=args.provider,
+            model=args.model,
+            trace_logger=logger,
+            limit=args.limit,
+        )
+        print(bench.to_markdown())
+        return 0 if bench.passed == bench.total else 1
 
     return 1
 

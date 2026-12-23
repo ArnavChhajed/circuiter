@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from circuiter.checks.datasheet import DatasheetCheckReport
 from circuiter.ir.diff import CircuitDiff
 from circuiter.ir.schema import CircuitIR
 from circuiter.kicad.cli import VerificationReport
@@ -24,6 +25,7 @@ def explain_circuit_markdown(
     diff: Optional[CircuitDiff] = None,
     erc: Optional[VerificationReport] = None,
     drc: Optional[VerificationReport] = None,
+    datasheet_report: Optional[DatasheetCheckReport] = None,
 ) -> str:
     """Render a clear, jargon-free Markdown explanation of a CircuitIR."""
     bom_cost = ir.estimated_bom_cost_usd()
@@ -53,8 +55,10 @@ def explain_circuit_markdown(
             if not layout_errs
             else f"{len(layout_errs)} layout error(s)"
         )
-        extra = f" ({unconnected} unrouted airwire(s) awaiting Day 4 autorouting)" if unconnected else ""
+        extra = f" ({unconnected} unrouted airwire(s) awaiting autorouting)" if unconnected else ""
         lines.append(f"- **Design Rules Check (DRC):** {drc_status}{extra}")
+    if datasheet_report is not None:
+        lines.append(datasheet_report.to_markdown())
 
     if ir.power_rails:
         lines.extend(["", "## How Power Flows"])

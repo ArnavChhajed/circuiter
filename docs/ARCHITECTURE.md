@@ -70,5 +70,11 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **2-layer autorouter (`src/circuiter/pcb/router.py`):** Extracts exact board bounds, nets, and pad coordinates from `.kicad_pcb`, decomposes each net with Prim's MST, and routes `0.25 mm` traces on a `0.5 mm` 2-layer grid (`F.Cu` horizontal preference, `B.Cu` vertical preference) with `0.6 mm / 0.3 mm` vias—plus an optional Freerouting CLI wrapper (`route_with_freerouting`).
 - **JLCPCB fab export (`src/circuiter/pcb/fab_export.py`):** Runs `kicad-cli` Gerber + Excellon drill exports, zips them into `*_gerbers.zip`, and writes JLCPCB-formatted grouped `bom_jlcpcb.csv` and `cpl_jlcpcb.csv` pick-and-place files.
 
+### 9. How Day 5's Datasheet Checker, Opt-In Trace Logger & 20-Task Benchmark Work
+- **Datasheet & electrical sanity checker (`src/circuiter/checks/datasheet.py`):** Catches real functional bugs that still pass KiCad ERC/DRC (5V wired to 3.3V-max ICs, AMS1117 dropout/thermal dissipation, missing USB-C 5.1k CC pull-downs, missing I2C pull-ups, floating ESP32 `EN`, LEDs without series resistors, and missing IC decoupling caps), wired directly into `CircuitAgent`'s auto-fix loop and `EXPLANATION.md`.
+- **Opt-in verified trace logger (`src/circuiter/data/traces.py`):** Enforces `opt_in=False` by default so user designs are never logged without consent. When opted in, logs only ERC/DRC/datasheet-clean traces to JSONL and exports chat-SFT `{"messages": [...]}` JSONL ready for LoRA fine-tuning.
+- **20-task hardware benchmark (`src/circuiter/data/benchmark.py`):** Evaluates 8 from-scratch designs, 6 board edits with diffs, 3 datasheet-error catches, and 3 safety-guardrail rejections in one `circuiter benchmark` run.
+
+
 
 

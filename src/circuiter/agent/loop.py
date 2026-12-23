@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from circuiter.agent.explainer import explain_circuit_markdown
 from circuiter.agent.providers import LLMMessage, LLMProvider, create_provider
 from circuiter.agent.sandbox import SandboxError, execute_builder_code, extract_python_code
+from circuiter.checks.datasheet import DatasheetCheckReport, run_datasheet_checks
 from circuiter.ir.diff import CircuitDiff, diff_circuits
 from circuiter.ir.schema import CircuitIR
 from circuiter.kicad.cli import VerificationReport, run_drc, run_erc
@@ -41,6 +42,7 @@ class AgentRunResult(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     prompt: str
+    mode: Literal["design", "edit"] = "design"
     provider: str
     model: str
     succeeded: bool
@@ -49,6 +51,7 @@ class AgentRunResult(BaseModel):
     diff: Optional[CircuitDiff] = None
     erc: Optional[VerificationReport] = None
     drc: Optional[VerificationReport] = None
+    datasheet_report: Optional[DatasheetCheckReport] = None
     out_dir: str
     schematic_path: Optional[str] = None
     pcb_path: Optional[str] = None
@@ -92,8 +95,11 @@ def _build_system_prompt() -> str:
     )
 
 
+SYSTEM_PROMPT = _build_system_prompt()
+
+
 class CircuitAgent:
-    """Orchestrates LLM generation -> sandbox -> KiCad 8 -> ERC/DRC auto-fix -> explanation."""
+    """Orchestrates LLM generation -> sandbox -> KiCad 8 -> ERC/DRC/datasheet auto-fix -> explanation."""
 
     def __init__(
         self,
@@ -104,6 +110,7 @@ class CircuitAgent:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         run_kicad_checks: bool = True,
+        trace_logger: Optional[Any] = None,
     ) -> None:
         self.provider: LLMProvider = provider or create_provider(
             provider_name,
@@ -112,6 +119,7 @@ class CircuitAgent:
             base_url=base_url,
         )
         self.run_kicad_checks = run_kicad_checks and bool(shutil.which("kicad-cli"))
+        self.trace_logger = trace_logger
 
     def design(
         self,
@@ -178,6 +186,7 @@ class CircuitAgent:
         last_proj: Optional[GeneratedProject] = None
         last_erc: Optional[VerificationReport] = None
         last_drc: Optional[VerificationReport] = None
+        last_ds: Optional[DatasheetCheckReport] = None
         last_code = ""
         succeeded = False
 
@@ -223,8 +232,11 @@ class CircuitAgent:
 
             erc_ok = erc_res is None or (erc_res.passed and erc_res.error_count == 0)
             drc_ok = len(layout_errors) == 0
+            ds_res = run_datasheet_checks(ir)
+            last_ds = ds_res
+            ds_ok = ds_res.passed
 
-            if erc_ok and drc_ok:
+            if erc_ok and drc_ok and ds_ok:
                 attempts.append(
                     AgentAttempt(
                         attempt=attempt_num,
@@ -253,6 +265,13 @@ class CircuitAgent:
                     for v in layout_errors[:10]
                 ]
                 feedback_parts.append("KiCad DRC layout errors:\n" + "\n".join(drc_msgs))
+            if not ds_ok:
+                ds_msgs = [
+                    f"- [{f.rule_id}] {f.message_simple} (Fix: {f.fix_hint})"
+                    for f in ds_res.findings
+                    if f.severity == "error"
+                ]
+                feedback_parts.append("Datasheet / electrical sanity errors:\n" + "\n".join(ds_msgs[:10]))
 
             feedback = "\n\n".join(feedback_parts)
             attempts.append(
@@ -278,7 +297,7 @@ class CircuitAgent:
 
         diff = diff_circuits(existing_ir, last_ir) if (existing_ir is not None and last_ir is not None) else None
         explanation_md = (
-            explain_circuit_markdown(last_ir, diff=diff, erc=last_erc, drc=last_drc)
+            explain_circuit_markdown(last_ir, diff=diff, erc=last_erc, drc=last_drc, datasheet_report=last_ds)
             if last_ir is not None
             else "# Design Failed\n\nAll attempts failed before producing a valid CircuitIR.\n"
         )
@@ -289,8 +308,10 @@ class CircuitAgent:
         code_path = out_dir / "builder_code.py"
         code_path.write_text(last_code + "\n", encoding="utf-8")
 
-        return AgentRunResult(
+        run_mode: Literal["design", "edit"] = "edit" if existing_ir is not None else "design"
+        result = AgentRunResult(
             prompt=prompt,
+            mode=run_mode,
             provider=self.provider.provider_name,
             model=self.provider.model,
             succeeded=succeeded,
@@ -299,6 +320,7 @@ class CircuitAgent:
             diff=diff,
             erc=last_erc,
             drc=last_drc,
+            datasheet_report=last_ds,
             out_dir=str(out_dir),
             schematic_path=str(last_proj.sch_path) if last_proj else None,
             pcb_path=str(last_proj.pcb_path) if last_proj else None,
@@ -306,3 +328,9 @@ class CircuitAgent:
             code_path=str(code_path),
             attempts=attempts,
         )
+        if self.trace_logger is not None:
+            self.trace_logger.log_agent_run(
+                result,
+                before_ir_json=existing_ir.model_dump_json() if existing_ir is not None else None,
+            )
+        return result
