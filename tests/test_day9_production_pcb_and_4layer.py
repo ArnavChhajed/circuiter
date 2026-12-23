@@ -147,11 +147,23 @@ def test_day9_validation_from_ir_preservation_and_cli_freerouting_fallback(tmp_p
     assert len(rebuilt.board.mounting_holes) == 4
     assert len(rebuilt.board.silkscreen_labels) == 2
 
-    # Freerouting fallback + CLI width flags
+    # Freerouting fallback + CLI width flags (verify -o does not overwrite source)
     proj = generate_kicad_project(ir4, tmp_path / "cli_board")
-    res = route_with_freerouting(proj.pcb_path, fallback_to_astar=True, track_width_mm=0.25, power_track_width_mm=0.40)
+    orig_text = proj.pcb_path.read_text(encoding="utf-8")
+    out_fr = tmp_path / "cli_fr_routed.kicad_pcb"
+    rc_fr = cli_main(
+        ["route", str(proj.pcb_path), "-o", str(out_fr), "--freerouting", "--signal-width", "0.25", "--power-width", "0.40"]
+    )
+    assert rc_fr == 0
+    assert out_fr.exists()
+    assert proj.pcb_path.read_text(encoding="utf-8") == orig_text
+
+    res = route_with_freerouting(
+        proj.pcb_path, out_pcb_path=tmp_path / "fr_out.kicad_pcb", fallback_to_astar=True, track_width_mm=0.25, power_track_width_mm=0.40
+    )
     assert res.engine in {"circuiter_astar", "freerouting"}
     assert res.nets_routed == res.nets_total
+    assert (tmp_path / "fr_out.kicad_pcb").exists()
 
     out_pcb = tmp_path / "cli_routed.kicad_pcb"
     rc = cli_main(["route", str(proj.pcb_path), "-o", str(out_pcb), "--signal-width", "0.25", "--power-width", "0.40"])

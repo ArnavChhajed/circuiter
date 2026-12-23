@@ -738,6 +738,7 @@ def route_pcb(
 def route_with_freerouting(
     pcb_path: str | Path,
     *,
+    out_pcb_path: Optional[str | Path] = None,
     dsn_path: Optional[str | Path] = None,
     ses_path: Optional[str | Path] = None,
     fallback_to_astar: bool = True,
@@ -745,18 +746,21 @@ def route_with_freerouting(
     power_track_width_mm: float = 0.40,
 ) -> RouteResult:
     """Invoke external Freerouting CLI/JAR when installed, or fall back to built-in A*."""
+    src_pcb = Path(pcb_path)
+    dst_pcb = Path(out_pcb_path) if out_pcb_path else src_pcb
     fr_cmd = find_freerouting()
-    if fr_cmd and dsn_path and Path(dsn_path).exists():
-        ses = Path(ses_path) if ses_path else Path(dsn_path).with_suffix(".ses")
+    resolved_dsn = Path(dsn_path) if dsn_path else src_pcb.with_suffix(".dsn")
+    if fr_cmd and resolved_dsn.exists():
+        ses = Path(ses_path) if ses_path else resolved_dsn.with_suffix(".ses")
         proc = subprocess.run(
-            [*fr_cmd, "-de", str(dsn_path), "-do", str(ses)],
+            [*fr_cmd, "-de", str(resolved_dsn), "-do", str(ses)],
             capture_output=True,
             text=True,
             check=False,
         )
         if proc.returncode == 0 and ses.exists():
             return RouteResult(
-                pcb_path=str(pcb_path),
+                pcb_path=str(dst_pcb),
                 engine="freerouting",
                 nets_total=0,
                 nets_routed=0,
@@ -771,7 +775,8 @@ def route_with_freerouting(
 
     if fallback_to_astar:
         return route_pcb(
-            pcb_path,
+            src_pcb,
+            out_pcb_path=out_pcb_path,
             track_width_mm=track_width_mm,
             power_track_width_mm=power_track_width_mm,
         )

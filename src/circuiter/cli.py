@@ -69,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     p_route.add_argument("--signal-width", type=float, default=0.25, help="Signal trace width in mm (default: 0.25)")
     p_route.add_argument("--power-width", type=float, default=0.40, help="Power/GND trace width in mm (default: 0.40)")
     p_route.add_argument("--freerouting", action="store_true", help="Use Freerouting CLI/JAR if installed (falls back to A*)")
+    p_route.add_argument("--dsn", type=Path, default=None, help="Optional Specctra .dsn file for Freerouting (auto-detects sibling .dsn)")
 
     p_fab = sub.add_parser("export-fab", help="Export JLCPCB Gerbers, Excellon drill files, ZIP, BOM CSV, and CPL CSV.")
     p_fab.add_argument("ir_json", type=Path, help="Path to .circuiter.json file")
@@ -225,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.freerouting:
             route_res = route_with_freerouting(
                 args.pcb,
+                out_pcb_path=args.output,
+                dsn_path=args.dsn,
                 track_width_mm=args.signal_width,
                 power_track_width_mm=args.power_width,
             )
