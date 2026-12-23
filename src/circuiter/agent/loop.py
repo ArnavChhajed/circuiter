@@ -16,11 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from circuiter.agent.explainer import explain_circuit_markdown
 from circuiter.agent.providers import LLMMessage, LLMProvider, create_provider
 from circuiter.agent.sandbox import SandboxError, execute_builder_code, extract_python_code
+from circuiter.builder.blocks import ALL_BLOCKS
 from circuiter.checks.datasheet import DatasheetCheckReport, run_datasheet_checks
 from circuiter.ir.diff import CircuitDiff, diff_circuits
 from circuiter.ir.schema import CircuitIR
 from circuiter.kicad.cli import VerificationReport, find_kicad_cli, run_drc, run_erc
 from circuiter.kicad.generator import GeneratedProject, generate_kicad_project
+from circuiter.parts.datasheet_rag import build_rag_context
 from circuiter.parts.verified_library import list_verified_parts
 
 
@@ -70,6 +72,7 @@ def _build_system_prompt() -> str:
         )
     parts_block = "\n".join(parts_lines)
 
+    block_names = ", ".join(sorted(ALL_BLOCKS))
     return (
         "You are Circuiter, an expert hardware & PCB design engineer.\n"
         "Respond ONLY with a single ```python ... ``` code block that constructs a `CircuitIR` named `ir` "
@@ -84,6 +87,7 @@ def _build_system_prompt() -> str:
         "- `b.add_decoupling(ic_ref, power_net, gnd_net='GND', *, value='100nF', ref=None, lcsc_part='C14663')`\n"
         "- `b.connect(net_name, (ref, pin_name_or_number), ..., is_power=False, voltage_v=None, description_simple='')`\n"
         "- `b.explain(topic, choice, why_simple, tradeoffs='', datasheet_ref=None)`\n"
+        f"- Verified sub-circuit blocks (all take `b` as first arg): {block_names}\n"
         "- `ir = b.build()`\n\n"
         "Hard rules:\n"
         "1. Low-voltage DC only (<= 24V). Never design mains AC, high voltage, or bare Li-ion BMS.\n"
@@ -129,10 +133,12 @@ class CircuitAgent:
         max_attempts: int = 3,
     ) -> AgentRunResult:
         """Design a new circuit from a natural-language prompt and verify it with KiCad."""
+        rag_ctx = build_rag_context(prompt, top_k=5)
         user_prompt = (
             f"Design a complete, ERC-clean low-voltage PCB for this request:\n{prompt}\n\n"
-            "Use built-in verified parts, add decoupling capacitors and pull-ups where needed, "
+            "Use built-in verified parts or sub-circuit blocks, add decoupling capacitors and pull-ups where needed, "
             "and explain every major design choice in simple terms."
+            + (f"\n\n{rag_ctx}" if rag_ctx else "")
         )
         return self._run_loop(
             prompt=prompt,
@@ -152,11 +158,13 @@ class CircuitAgent:
     ) -> AgentRunResult:
         """Edit an existing CircuitIR from a natural-language instruction and produce a HardwareDiff."""
         existing_summary = existing_ir.model_dump_json(indent=2)
+        rag_ctx = build_rag_context(instruction, top_k=4)
         user_prompt = (
             f"Existing CircuitIR (`existing_ir` is pre-loaded in scope):\n```json\n{existing_summary}\n```\n\n"
             f"Edit instruction:\n{instruction}\n\n"
             "Start with `b = CircuitBuilder.from_ir(existing_ir)`, apply only the requested changes, "
             "add a `b.explain(...)` entry explaining what changed and why, and finish with `ir = b.build()`."
+            + (f"\n\n{rag_ctx}" if rag_ctx else "")
         )
         return self._run_loop(
             prompt=instruction,

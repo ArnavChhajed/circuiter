@@ -677,6 +677,20 @@ def create_app(
             ]
         }
 
+    @app.get("/api/datasheets/search")
+    def search_datasheets_api(
+        q: str = Query(..., min_length=1, max_length=200),
+        top_k: int = Query(default=5, ge=1, le=20),
+        category: Optional[str] = Query(default=None),
+    ) -> dict[str, Any]:
+        from circuiter.parts.datasheet_rag import search_datasheets
+
+        hits = search_datasheets(q, top_k=top_k, category=category)
+        return {
+            "query": q,
+            "results": [h.model_dump() for h in hits],
+        }
+
     from circuiter.mcp.server import CircuiterMCPServer
 
     mcp_server = CircuiterMCPServer(workspace_dir=ws_root)

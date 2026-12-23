@@ -263,8 +263,19 @@ class DemoProvider:
         low = request.lower()
         want_esp32 = any(k in low for k in ("esp32", "wifi", "wi-fi", "ble", "mcu", "microcontroller"))
         want_bme280 = any(k in low for k in ("bme280", "temperature", "humidity", "pressure", "sensor"))
-        want_led = any(k in low for k in ("led", "indicator", "status", "blink")) or not (want_esp32 or want_bme280)
+        want_red_alert = any(k in low for k in ("red led", "red light", "alarm", "alert", "above 30"))
+        if want_bme280 and want_red_alert:
+            want_esp32 = True
+        want_led = (
+            want_red_alert
+            or any(k in low for k in ("led", "indicator", "status", "blink", "light"))
+            or not (want_esp32 or want_bme280)
+        )
         want_button = any(k in low for k in ("button", "switch", "reset", "boot"))
+        want_oled = any(k in low for k in ("oled", "display", "screen", "ssd1306"))
+        want_qwiic = any(k in low for k in ("qwiic", "stemma"))
+        if want_oled:
+            want_esp32 = True
 
         slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:28] or "circuiter_board"
         lines: list[str] = [
@@ -334,18 +345,48 @@ class DemoProvider:
             )
 
         if want_led:
-            lines.extend(
-                [
-                    "",
-                    "# Power/status LED with 1k current-limiting resistor (~1.3mA on 3.3V)",
-                    'b.add_verified_part("D_PWR", "led_0603_green", role_simple="Lights up green whenever 3.3V power is present.")',
-                    'b.add_verified_part("R_LED", "resistor_0603", value="1k", role_simple="Limits current through the green status LED so it does not burn out.")',
-                    'b.connect("3V3", ("R_LED", "1"), is_power=True, voltage_v=3.3)',
-                    'b.connect("LED_ANODE", ("R_LED", "2"), ("D_PWR", "A"), description_simple="Current-limited drive to status LED")',
-                    'b.connect("GND", ("D_PWR", "K"), is_power=True, voltage_v=0.0)',
-                    'b.explain("Status LED", "Green 0603 LED + 1k resistor", "Uses a 1k resistor on 3.3V to keep LED current gentle (~1.3mA) and clearly visible without wasting power.")',
-                ]
-            )
+            if want_red_alert:
+                led_drive = '("U2", "GPIO2"), ' if want_esp32 else ""
+                drive_net = "ALERT_LED_DRV" if want_esp32 else "3V3"
+                lines.extend(
+                    [
+                        "",
+                        "# Red threshold/alert LED with 1k current-limiting resistor",
+                        'b.add_verified_part("D_ALERT", "led_0603_red", role_simple="Lights up red when the MCU triggers the temperature/alert threshold.")',
+                        'b.add_verified_part("R_ALERT", "resistor_0603", value="1k", role_simple="Limits current through the red alert LED.")',
+                        f'b.connect("{drive_net}", {led_drive}("R_ALERT", "1"), is_power={not want_esp32}, voltage_v={3.3 if not want_esp32 else None})',
+                        'b.connect("ALERT_LED_ANODE", ("R_ALERT", "2"), ("D_ALERT", "A"), description_simple="Current-limited anode for red alert LED")',
+                        'b.connect("GND", ("D_ALERT", "K"), is_power=True, voltage_v=0.0)',
+                        'b.explain("Alert LED", "Red 0603 LED + 1k resistor on GPIO2", "Driven by the microcontroller GPIO2 whenever the sensor crosses the configured temperature threshold, with a 1k resistor limiting current to ~1.3mA.")',
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        "",
+                        "# Power/status LED with 1k current-limiting resistor (~1.3mA on 3.3V)",
+                        'b.add_verified_part("D_PWR", "led_0603_green", role_simple="Lights up green whenever 3.3V power is present.")',
+                        'b.add_verified_part("R_LED", "resistor_0603", value="1k", role_simple="Limits current through the green status LED so it does not burn out.")',
+                        'b.connect("3V3", ("R_LED", "1"), is_power=True, voltage_v=3.3)',
+                        'b.connect("LED_ANODE", ("R_LED", "2"), ("D_PWR", "A"), description_simple="Current-limited drive to status LED")',
+                        'b.connect("GND", ("D_PWR", "K"), is_power=True, voltage_v=0.0)',
+                        'b.explain("Status LED", "Green 0603 LED + 1k resistor", "Uses a 1k resistor on 3.3V to keep LED current gentle (~1.3mA) and clearly visible without wasting power.")',
+                    ]
+                )
+
+        if (want_oled or want_qwiic) and not want_bme280:
+            lines.extend(["", "# 4.7k I2C bus pull-up resistors for OLED/Qwiic", "add_i2c_pullups(b)"])
+            if want_esp32:
+                lines.extend(
+                    [
+                        'b.connect("I2C_SDA", ("U2", "GPIO8_SDA"), description_simple="I2C data bus")',
+                        'b.connect("I2C_SCL", ("U2", "GPIO9_SCL"), description_simple="I2C clock bus")',
+                    ]
+                )
+        if want_oled:
+            lines.extend(["", "# 4-pin SSD1306 I2C OLED display header", "add_oled_display_header(b)"])
+        if want_qwiic:
+            lines.extend(["", "# SparkFun Qwiic / STEMMA QT 4-pin I2C expansion port", "add_qwiic_i2c_port(b)"])
 
         if want_button:
             lines.extend(

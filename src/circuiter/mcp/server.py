@@ -142,6 +142,19 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["board_id"],
         },
     },
+    {
+        "name": "search_datasheets",
+        "description": "Search Circuiter's verified Datasheet RAG index for operating voltages, absolute maximum ratings, required external parts, and design gotchas.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Natural-language datasheet query (e.g. '3.3V LiPo LDO', 'I2C temperature sensor')."},
+                "top_k": {"type": "integer", "default": 5, "minimum": 1, "maximum": 20},
+                "category": {"type": "string", "description": "Optional category filter (mcu, regulator, sensor, interface, driver, etc.)."},
+            },
+            "required": ["query"],
+        },
+    },
 ]
 
 
@@ -218,7 +231,24 @@ class CircuiterMCPServer:
             return self._tool_import_kicad(arguments)
         if name == "export_board":
             return self._tool_export_board(arguments)
+        if name == "search_datasheets":
+            return self._tool_search_datasheets(arguments)
         raise ValueError(f"Unknown MCP tool: '{name}'")
+
+    def _tool_search_datasheets(self, args: dict[str, Any]) -> dict[str, Any]:
+        from circuiter.parts.datasheet_rag import search_datasheets
+
+        query = str(args.get("query", "")).strip()
+        if not query:
+            raise ValueError("query is required.")
+        top_k = max(1, min(int(args.get("top_k", 5)), 20))
+        category = args.get("category")
+        hits = search_datasheets(query, top_k=top_k, category=str(category) if category else None)
+        return {
+            "query": query,
+            "count": len(hits),
+            "results": [h.model_dump() for h in hits],
+        }
 
     def _tool_design_board(self, args: dict[str, Any]) -> dict[str, Any]:
         prompt = str(args.get("prompt", "")).strip()

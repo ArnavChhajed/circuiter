@@ -89,6 +89,11 @@ def main(argv: list[str] | None = None) -> int:
     p_mcp = sub.add_parser("mcp", help="Run the Circuiter JSON-RPC 2.0 MCP server over stdio.")
     p_mcp.add_argument("--workspace", type=Path, default=None, help="Optional directory for saved MCP boards")
 
+    p_ds = sub.add_parser("search-datasheets", help="Search Circuiter's curated Datasheet RAG index for verified part specs.")
+    p_ds.add_argument("query", help="Natural-language query (e.g. '3.3V low dropout LiPo regulator', 'I2C temperature sensor')")
+    p_ds.add_argument("--top-k", type=int, default=5, help="Max results to return (default: 5)")
+    p_ds.add_argument("--category", default=None, help="Optional category filter (mcu, regulator, sensor, interface, driver, etc.)")
+
     args = parser.parse_args(argv)
 
     if args.command == "parse":
@@ -260,6 +265,23 @@ def main(argv: list[str] | None = None) -> int:
         from circuiter.mcp import run_stdio_server
 
         return run_stdio_server(workspace_dir=args.workspace)
+
+    if args.command == "search-datasheets":
+        from circuiter.parts.datasheet_rag import search_datasheets
+
+        hits = search_datasheets(args.query, top_k=args.top_k, category=args.category)
+        if not hits:
+            print("No matching datasheet cards found.")
+            return 0
+        for h in hits:
+            c = h.card
+            print(f"[{h.score:.2f}] {c.part_name} ({c.part_key}, LCSC {c.lcsc_part}) — {c.citation}")
+            print(f"  Operating: {c.operating_voltage} | Abs Max: {c.abs_max_voltage}")
+            if c.required_externals:
+                print(f"  Required externals: {'; '.join(c.required_externals)}")
+            if c.design_gotchas:
+                print(f"  Gotchas: {'; '.join(c.design_gotchas)}")
+        return 0
 
     return 1
 
