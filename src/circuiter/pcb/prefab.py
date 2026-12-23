@@ -123,8 +123,8 @@ def run_prefab_checklist(
 
         bounds = detect_pcb_bounds(pcb_path)
         if bounds is not None:
-            w = max(0.0, bounds[2] - bounds[0])
-            h = max(0.0, bounds[3] - bounds[1])
+            w = round(max(0.0, bounds[2] - bounds[0]), 6)
+            h = round(max(0.0, bounds[3] - bounds[1]), 6)
     if 10.0 <= w <= 400.0 and 10.0 <= h <= 500.0:
         checks.append(
             PreFabCheckItem(
