@@ -189,11 +189,18 @@ class GeminiProvider:
 
         resp = self._client.post(
             f"{self.base_url}/models/{self.model}:generateContent",
-            params={"key": self.api_key},
-            headers={"Content-Type": "application/json"},
+            headers={
+                "x-goog-api-key": self.api_key,
+                "Content-Type": "application/json",
+            },
             json=payload,
         )
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(
+                f"Gemini API request failed with HTTP {exc.response.status_code}"
+            ) from None
         data = resp.json()
         parts = data["candidates"][0]["content"]["parts"]
         text = "\n".join(p.get("text", "") for p in parts if "text" in p)
