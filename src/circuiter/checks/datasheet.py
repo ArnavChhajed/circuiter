@@ -314,6 +314,16 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
     for net_name in sorted(i2c_nets):
         has_pullup = False
         for r_comp, other_net in _resistors_on_net(net_name):
+            if other_net in i2c_nets:
+                continue
+            other_spec = nets_by_name.get(other_net)
+            is_supply = (
+                other_net in rails_by_net
+                or (other_spec is not None and other_spec.is_power)
+                or _infer_rail_voltage(other_net, rails_by_net) is not None
+            )
+            if not is_supply:
+                continue
             v = _infer_rail_voltage(other_net, rails_by_net, nets_by_name)
             ohms = _parse_resistance_ohms(r_comp.value)
             if v is not None and v > 0.0 and (ohms is None or 1000.0 <= ohms <= 15000.0):
