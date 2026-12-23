@@ -1,0 +1,472 @@
+"""Deterministic KiCad 8 project generator (.kicad_pro, .kicad_sch, .kicad_pcb).
+
+Turns a validated CircuitIR into real KiCad 8 files that:
+- Embed all component symbols inside the schematic's (lib_symbols ...) block
+  so `kicad-cli` can run ERC and export netlists without external libraries.
+- Place component symbols on the 2.54mm schematic grid with exact pin-aligned
+  net labels and no-connect markers.
+- Generate a 2-layer KiCad 8 PCB with board outline (Edge.Cuts), net table,
+  and non-overlapping SMD footprints so `kicad-cli pcb drc` validates cleanly.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from circuiter.ir.schema import CircuitIR, ComponentSpec, PinElectricalType
+from circuiter.kicad.sexpr import quote_str
+
+GRID_MM = 2.54
+
+
+@dataclass(frozen=True)
+class GeneratedProject:
+    out_dir: Path
+    pro_path: Path
+    sch_path: Path
+    pcb_path: Path
+    ir_path: Path
+
+
+def _stable_uuid(seed: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"circuiter:{seed}"))
+
+
+def _snap_grid(val_mm: float) -> float:
+    return round(round(val_mm / GRID_MM) * GRID_MM, 2)
+
+
+def _kicad_pin_type(etype: PinElectricalType) -> str:
+    # Use KiCad 8 electrical type names directly.
+    return etype.value
+
+
+def _symbol_pin_layout(comp: ComponentSpec) -> tuple[float, float, dict[str, tuple[float, float, int]]]:
+    """Compute rectangular symbol body half-width, half-height, and local pin positions.
+
+    Returns (half_w, half_h, {pin_number: (local_x, local_y, angle_deg)}).
+    Left-side pins have angle=0 (pointing right into the body).
+    Right-side pins have angle=180 (pointing left into the body).
+    """
+    n_pins = len(comp.pins)
+    n_left = math.ceil(n_pins / 2)
+    n_right = n_pins - n_left
+    rows = max(n_left, n_right, 1)
+
+    half_w = 5.08 if n_pins <= 4 else 10.16
+    half_h = _snap_grid(max(2.54, (rows + 1) * GRID_MM / 2.0))
+    pin_len = 2.54
+
+    positions: dict[str, tuple[float, float, int]] = {}
+    left_pins = comp.pins[:n_left]
+    right_pins = comp.pins[n_left:]
+
+    top_y = _snap_grid((rows - 1) * GRID_MM / 2.0)
+    for idx, pin in enumerate(left_pins):
+        py = round(top_y - idx * GRID_MM, 2)
+        px = round(-(half_w + pin_len), 2)
+        positions[pin.number] = (px, py, 0)
+
+    for idx, pin in enumerate(right_pins):
+        py = round(top_y - idx * GRID_MM, 2)
+        px = round(half_w + pin_len, 2)
+        positions[pin.number] = (px, py, 180)
+
+    return half_w, half_h, positions
+
+
+def _render_lib_symbol(comp: ComponentSpec) -> str:
+    """Render an embedded KiCad 8 (symbol ...) definition for a component."""
+    sym_name = f"{comp.ref}_{comp.name}".replace(" ", "_")
+    lib_id = f"circuiter:{sym_name}"
+    half_w, half_h, pin_pos = _symbol_pin_layout(comp)
+    ref_prefix = "".join(ch for ch in comp.ref if ch.isalpha()) or "U"
+
+    lines = [
+        f'    (symbol {quote_str(lib_id)}',
+        '      (pin_names (offset 1.016))',
+        '      (exclude_from_sim no)',
+        '      (in_bom yes)',
+        '      (on_board yes)',
+        f'      (property "Reference" {quote_str(ref_prefix)} (at 0 {half_h + 2.54:.2f} 0) (effects (font (size 1.27 1.27))))',
+        f'      (property "Value" {quote_str(comp.value)} (at 0 {-(half_h + 2.54):.2f} 0) (effects (font (size 1.27 1.27))))',
+        f'      (property "Footprint" {quote_str(comp.footprint)} (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+        f'      (property "Datasheet" {quote_str(comp.sourcing.datasheet_url or "~")} (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+        f'      (symbol {quote_str(sym_name + "_0_1")}',
+        f'        (rectangle (start {-half_w:.2f} {half_h:.2f}) (end {half_w:.2f} {-half_h:.2f})',
+        '          (stroke (width 0.254) (type default))',
+        '          (fill (type background))',
+        '        )',
+        '      )',
+        f'      (symbol {quote_str(sym_name + "_1_1")}',
+    ]
+    for pin in comp.pins:
+        px, py, angle = pin_pos[pin.number]
+        ptype = _kicad_pin_type(pin.electrical_type)
+        lines.append(
+            f'        (pin {ptype} line (at {px:.2f} {py:.2f} {angle}) (length 2.54)'
+            f' (name {quote_str(pin.name)} (effects (font (size 1.016 1.016))))'
+            f' (number {quote_str(pin.number)} (effects (font (size 1.016 1.016)))))'
+        )
+    lines.append("      )")
+    lines.append("    )")
+    return "\n".join(lines)
+
+
+def _generate_schematic(ir: CircuitIR) -> str:
+    """Generate a valid KiCad 8 .kicad_sch file from CircuitIR."""
+    sheet_uuid = _stable_uuid(f"{ir.project_name}:sheet")
+
+    # Build lookup: (ref, pin_number) -> net_name
+    pin_to_net: dict[tuple[str, str], str] = {}
+    for net in ir.nets:
+        for ep in net.endpoints:
+            pin_to_net[(ep.ref, ep.pin)] = net.name
+
+    lines = [
+        '(kicad_sch',
+        '  (version 20231120)',
+        '  (generator "circuiter")',
+        '  (generator_version "0.1")',
+        f'  (uuid "{sheet_uuid}")',
+        '  (paper "A3")',
+        '  (title_block',
+        f'    (title {quote_str(ir.project_name)})',
+        f'    (comment 1 {quote_str(ir.summary_simple[:120])})',
+        '  )',
+        '  (lib_symbols',
+    ]
+
+    for comp in ir.components:
+        lines.append(_render_lib_symbol(comp))
+    lines.append("  )")
+
+    # Place symbols cleanly on a grid across the A3 sheet (420mm x 297mm)
+    cols = 4
+    col_spacing = 88.9  # 35 * 2.54mm
+    row_spacing = 63.5  # 25 * 2.54mm
+    origin_x = 50.8
+    origin_y = 45.72
+
+    wire_and_label_lines: list[str] = []
+
+    for idx, comp in enumerate(ir.components):
+        col = idx % cols
+        row = idx // cols
+        sx = _snap_grid(origin_x + col * col_spacing)
+        sy = _snap_grid(origin_y + row * row_spacing)
+        lib_id = f"circuiter:{comp.ref}_{comp.name}".replace(" ", "_")
+        half_w, half_h, pin_pos = _symbol_pin_layout(comp)
+        sym_uuid = _stable_uuid(f"{ir.project_name}:sym:{comp.ref}")
+
+        lines.extend(
+            [
+                f'  (symbol (lib_id {quote_str(lib_id)}) (at {sx:.2f} {sy:.2f} 0) (unit 1)',
+                '    (exclude_from_sim no)',
+                '    (in_bom yes)',
+                '    (on_board yes)',
+                '    (dnp no)',
+                f'    (uuid "{sym_uuid}")',
+                f'    (property "Reference" {quote_str(comp.ref)} (at {sx:.2f} {sy - half_h - 2.54:.2f} 0) (effects (font (size 1.27 1.27))))',
+                f'    (property "Value" {quote_str(comp.value)} (at {sx:.2f} {sy + half_h + 2.54:.2f} 0) (effects (font (size 1.27 1.27))))',
+                f'    (property "Footprint" {quote_str(comp.footprint)} (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+                f'    (property "Datasheet" {quote_str(comp.sourcing.datasheet_url or "~")} (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+                f'    (property "LCSC" {quote_str(comp.sourcing.lcsc_part or "")} (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+                f'    (property "Category" {quote_str(comp.category)} (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+                f'    (property "PartName" {quote_str(comp.name)} (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+                f'    (property "Role" {quote_str(comp.role_simple)} (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+            ]
+        )
+        for pin in comp.pins:
+            pin_uuid = _stable_uuid(f"{ir.project_name}:pin:{comp.ref}:{pin.number}")
+            lines.append(f'    (pin {quote_str(pin.number)} (uuid "{pin_uuid}"))')
+        lines.extend(
+            [
+                '    (instances',
+                f'      (project {quote_str(ir.project_name)}',
+                f'        (path "/{sheet_uuid}" (reference {quote_str(comp.ref)}) (unit 1))',
+                '      )',
+                '    )',
+                '  )',
+            ]
+        )
+
+        # Connect each pin to its net via a short horizontal wire stub + label,
+        # or place a no_connect marker if unused.
+        for pin in comp.pins:
+            px, py, angle = pin_pos[pin.number]
+            # KiCad transforms symbol local (px, py) -> sheet (sx + px, sy - py)
+            sheet_px = round(sx + px, 2)
+            sheet_py = round(sy - py, 2)
+            net_name = pin_to_net.get((comp.ref, pin.number))
+
+            if net_name:
+                stub_dx = -5.08 if angle == 0 else 5.08
+                stub_x = round(sheet_px + stub_dx, 2)
+                wire_uuid = _stable_uuid(f"{ir.project_name}:wire:{comp.ref}:{pin.number}")
+                label_uuid = _stable_uuid(f"{ir.project_name}:label:{comp.ref}:{pin.number}")
+                label_angle = 180 if angle == 0 else 0
+                wire_and_label_lines.extend(
+                    [
+                        f'  (wire (pts (xy {sheet_px:.2f} {sheet_py:.2f}) (xy {stub_x:.2f} {sheet_py:.2f}))',
+                        '    (stroke (width 0) (type default))',
+                        f'    (uuid "{wire_uuid}")',
+                        '  )',
+                        f'  (label {quote_str(net_name)} (at {stub_x:.2f} {sheet_py:.2f} {label_angle})',
+                        '    (fields_autoplaced yes)',
+                        '    (effects (font (size 1.016 1.016)) (justify left bottom))',
+                        f'    (uuid "{label_uuid}")',
+                        '  )',
+                    ]
+                )
+            else:
+                nc_uuid = _stable_uuid(f"{ir.project_name}:nc:{comp.ref}:{pin.number}")
+                wire_and_label_lines.append(
+                    f'  (no_connect (at {sheet_px:.2f} {sheet_py:.2f}) (uuid "{nc_uuid}"))'
+                )
+
+    lines.extend(wire_and_label_lines)
+    lines.extend(
+        [
+            '  (sheet_instances',
+            '    (path "/" (page "1"))',
+            '  )',
+            ')',
+            '',
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _pad_layout_for_component(comp: ComponentSpec) -> list[tuple[str, float, float, float, float]]:
+    """Generate clean, DRC-safe SMD pad coordinates (pin_num, x, y, w, h) in mm.
+
+    Note: Day 2 replaces fallback land patterns with exact EasyEDA/LCSC footprints.
+    """
+    fp_upper = comp.footprint.upper()
+    n = len(comp.pins)
+    if n == 2:
+        # Standard 0603/0805 two-pad passive layout
+        return [
+            (comp.pins[0].number, -0.8, 0.0, 0.8, 0.9),
+            (comp.pins[1].number, 0.8, 0.0, 0.8, 0.9),
+        ]
+    if n == 3 and "SOT-223" in fp_upper:
+        # Standard SOT-223-3_TabPin2 land pattern: 3 leads along bottom (2.30mm pitch)
+        # plus the top thermal tab electrically connected to pin 2 (VOUT on AMS1117).
+        return [
+            (comp.pins[0].number, -2.30, 3.15, 0.95, 2.00),
+            (comp.pins[1].number, 0.00, 3.15, 0.95, 2.00),
+            (comp.pins[2].number, 2.30, 3.15, 0.95, 2.00),
+            (comp.pins[1].number, 0.00, -3.15, 3.80, 2.00),
+        ]
+    if n == 3:
+        # Standard SOT-23 3-pad layout (pins 1 & 2 on bottom, pin 3 centered on top)
+        return [
+            (comp.pins[0].number, -0.95, 1.1, 0.6, 0.8),
+            (comp.pins[1].number, 0.95, 1.1, 0.6, 0.8),
+            (comp.pins[2].number, 0.0, -1.1, 0.6, 0.8),
+        ]
+    # Dual-row SMD IC / connector layout with generous 1.27mm pitch
+    n_left = math.ceil(n / 2)
+    n_right = n - n_left
+    pitch = 1.27
+    row_x = 3.0 if n <= 12 else 4.5
+    pads: list[tuple[str, float, float, float, float]] = []
+
+    top_left = -((n_left - 1) * pitch) / 2.0
+    for idx, pin in enumerate(comp.pins[:n_left]):
+        pads.append((pin.number, -row_x, round(top_left + idx * pitch, 3), 1.4, 0.65))
+
+    top_right = -((n_right - 1) * pitch) / 2.0
+    for idx, pin in enumerate(comp.pins[n_left:]):
+        pads.append((pin.number, row_x, round(top_right + idx * pitch, 3), 1.4, 0.65))
+
+    return pads
+
+
+def _generate_pcb(ir: CircuitIR) -> str:
+    """Generate a valid KiCad 8 .kicad_pcb file from CircuitIR."""
+    board_w = ir.board.width_mm
+    board_h = ir.board.height_mm
+    origin_x = 100.0
+    origin_y = 100.0
+
+    # Net table: 0 is always ""
+    net_ids: dict[str, int] = {"": 0}
+    for idx, net in enumerate(ir.nets, start=1):
+        net_ids[net.name] = idx
+
+    pin_to_net: dict[tuple[str, str], str] = {}
+    for net in ir.nets:
+        for ep in net.endpoints:
+            pin_to_net[(ep.ref, ep.pin)] = net.name
+
+    lines = [
+        '(kicad_pcb',
+        '  (version 20240108)',
+        '  (generator "circuiter")',
+        '  (generator_version "0.1")',
+        '  (general',
+        f'    (thickness {ir.board.thickness_mm:.2f})',
+        '    (legacy_teardrops no)',
+        '  )',
+        '  (paper "A4")',
+        '  (layers',
+        '    (0 "F.Cu" signal)',
+        '    (31 "B.Cu" signal)',
+        '    (36 "B.SilkS" user "B.Silkscreen")',
+        '    (37 "F.SilkS" user "F.Silkscreen")',
+        '    (38 "B.Mask" user)',
+        '    (39 "F.Mask" user)',
+        '    (44 "Edge.Cuts" user)',
+        '    (46 "B.CrtYd" user "B.Courtyard")',
+        '    (47 "F.CrtYd" user "F.Courtyard")',
+        '    (48 "B.Fab" user)',
+        '    (49 "F.Fab" user)',
+        '  )',
+        '  (setup',
+        '    (pad_to_mask_clearance 0)',
+        '    (allow_soldermask_bridges_in_footprints no)',
+        '    (pcbplotparams',
+        '      (layerselection 0x00010fc_ffffffff)',
+        '      (plot_on_all_layers_selection 0x0000000_00000000)',
+        '      (outputformat 1)',
+        '      (outputdirectory "gerbers/")',
+        '    )',
+        '  )',
+    ]
+
+    for net_name, net_id in net_ids.items():
+        lines.append(f'  (net {net_id} {quote_str(net_name)})')
+
+    # Board outline on Edge.Cuts
+    outline_uuid = _stable_uuid(f"{ir.project_name}:outline")
+    lines.extend(
+        [
+            f'  (gr_rect (start {origin_x:.2f} {origin_y:.2f}) (end {origin_x + board_w:.2f} {origin_y + board_h:.2f})',
+            '    (stroke (width 0.15) (type default))',
+            '    (fill none)',
+            '    (layer "Edge.Cuts")',
+            f'    (uuid "{outline_uuid}")',
+            '  )',
+        ]
+    )
+
+    # Auto-place components inside the board if explicit x_mm/y_mm not set
+    n_comps = max(len(ir.components), 1)
+    cols = max(1, math.ceil(math.sqrt(n_comps)))
+    rows = max(1, math.ceil(n_comps / cols))
+    margin_x = 7.0
+    margin_y = 7.0
+    usable_w = max(board_w - 2 * margin_x, 10.0)
+    usable_h = max(board_h - 2 * margin_y, 10.0)
+    step_x = usable_w / max(cols - 1, 1) if cols > 1 else 0.0
+    step_y = usable_h / max(rows - 1, 1) if rows > 1 else 0.0
+
+    for idx, comp in enumerate(ir.components):
+        col = idx % cols
+        row = idx // cols
+        cx = comp.x_mm if comp.x_mm is not None else round(origin_x + margin_x + col * step_x, 2)
+        cy = comp.y_mm if comp.y_mm is not None else round(origin_y + margin_y + row * step_y, 2)
+        fp_uuid = _stable_uuid(f"{ir.project_name}:fp:{comp.ref}")
+        pads = _pad_layout_for_component(comp)
+
+        max_x = max(abs(px) + pw / 2.0 for _, px, _, pw, _ in pads) + 0.5
+        max_y = max(abs(py) + ph / 2.0 for _, _, py, _, ph in pads) + 0.5
+
+        lines.extend(
+            [
+                f'  (footprint {quote_str("circuiter:" + comp.footprint)}',
+                '    (layer "F.Cu")',
+                f'    (uuid "{fp_uuid}")',
+                f'    (at {cx:.2f} {cy:.2f} {comp.rotation_deg:.1f})',
+                f'    (property "Reference" {quote_str(comp.ref)} (at 0 {-max_y - 1.2:.2f} 0) (layer "F.SilkS") (uuid "{_stable_uuid(comp.ref + ":ref")}") (effects (font (size 0.8 0.8) (thickness 0.15))))',
+                f'    (property "Value" {quote_str(comp.value)} (at 0 {max_y + 1.2:.2f} 0) (layer "F.Fab") (uuid "{_stable_uuid(comp.ref + ":val")}") (effects (font (size 0.8 0.8) (thickness 0.15))))',
+                f'    (fp_rect (start {-max_x:.2f} {-max_y:.2f}) (end {max_x:.2f} {max_y:.2f}) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd") (uuid "{_stable_uuid(comp.ref + ":crtyd")}"))',
+            ]
+        )
+        for pad_idx, (pin_num, px, py, pw, ph) in enumerate(pads):
+            net_name = pin_to_net.get((comp.ref, pin_num), "")
+            net_id = net_ids.get(net_name, 0)
+            pad_uuid = _stable_uuid(f"{ir.project_name}:pad:{comp.ref}:{pin_num}:{pad_idx}")
+            lines.append(
+                f'    (pad {quote_str(pin_num)} smd roundrect (at {px:.3f} {py:.3f}) (size {pw:.3f} {ph:.3f}) '
+                f'(layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) '
+                f'(net {net_id} {quote_str(net_name)}) (uuid "{pad_uuid}"))'
+            )
+        lines.append("  )")
+
+    lines.append(")")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _generate_project_file(ir: CircuitIR) -> str:
+    """Generate a minimal KiCad 8 .kicad_pro JSON file."""
+    pro = {
+        "board": {
+            "design_settings": {
+                "rules": {
+                    "min_clearance": ir.board.min_clearance_mm,
+                    "min_track_width": ir.board.min_trace_mm,
+                }
+            }
+        },
+        "meta": {
+            "filename": f"{ir.project_name}.kicad_pro",
+            "version": 1,
+        },
+        "schematic": {
+            "meta": {"version": 1},
+        },
+    }
+    return json.dumps(pro, indent=2) + "\n"
+
+
+def _safe_project_stem(project_name: str) -> str:
+    """Validate project_name as a single safe filename stem (no path separators or traversal)."""
+    if (
+        not project_name
+        or project_name in {".", ".."}
+        or "/" in project_name
+        or "\\" in project_name
+        or Path(project_name).name != project_name
+    ):
+        raise ValueError(
+            f"Invalid project_name {project_name!r}: must be a plain filename without path separators."
+        )
+    return project_name
+
+
+def generate_kicad_project(ir: CircuitIR, out_dir: str | Path) -> GeneratedProject:
+    """Write .kicad_pro, .kicad_sch, .kicad_pcb, and .circuiter.json to `out_dir`."""
+    stem = _safe_project_stem(ir.project_name)
+    target = Path(out_dir).resolve()
+    target.mkdir(parents=True, exist_ok=True)
+
+    pro_path = (target / f"{stem}.kicad_pro").resolve()
+    sch_path = (target / f"{stem}.kicad_sch").resolve()
+    pcb_path = (target / f"{stem}.kicad_pcb").resolve()
+    ir_path = (target / f"{stem}.circuiter.json").resolve()
+
+    for path in (pro_path, sch_path, pcb_path, ir_path):
+        if path.parent != target:
+            raise ValueError(f"Generated file path {path} escapes output directory {target}.")
+
+    pro_path.write_text(_generate_project_file(ir), encoding="utf-8")
+    sch_path.write_text(_generate_schematic(ir), encoding="utf-8")
+    pcb_path.write_text(_generate_pcb(ir), encoding="utf-8")
+    ir_path.write_text(ir.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+    return GeneratedProject(
+        out_dir=target,
+        pro_path=pro_path,
+        sch_path=sch_path,
+        pcb_path=pcb_path,
+        ir_path=ir_path,
+    )

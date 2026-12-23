@@ -1,0 +1,149 @@
+"""Wrapper around real `kicad-cli` for ERC, DRC, netlist, and Gerber exports."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class VerificationReport:
+    tool: str  # "erc" | "drc"
+    passed: bool
+    error_count: int
+    warning_count: int
+    violations: list[dict[str, Any]] = field(default_factory=list)
+    raw_report_path: Path | None = None
+
+
+def _require_kicad_cli() -> str:
+    binary = shutil.which("kicad-cli")
+    if not binary:
+        raise RuntimeError(
+            "kicad-cli not found on PATH. Install KiCad 8+ so ERC/DRC verification can run."
+        )
+    return binary
+
+
+def run_erc(sch_path: str | Path, report_path: str | Path | None = None) -> VerificationReport:
+    """Run `kicad-cli sch erc --format json` and parse the resulting report."""
+    binary = _require_kicad_cli()
+    sch = Path(sch_path)
+    out = Path(report_path) if report_path else sch.with_suffix(".erc.json")
+
+    cmd = [
+        binary,
+        "sch",
+        "erc",
+        "--format",
+        "json",
+        "--severity-all",
+        "-o",
+        str(out),
+        str(sch),
+    ]
+    out.unlink(missing_ok=True)
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0 or not out.exists():
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"kicad-cli sch erc failed (exit {proc.returncode}): {detail}")
+
+    data = json.loads(out.read_text(encoding="utf-8"))
+    violations: list[dict[str, Any]] = []
+    for sheet in data.get("sheets", []):
+        violations.extend(sheet.get("violations", []))
+
+    errors = [v for v in violations if v.get("severity") == "error"]
+    warnings = [v for v in violations if v.get("severity") == "warning"]
+    return VerificationReport(
+        tool="erc",
+        passed=len(errors) == 0,
+        error_count=len(errors),
+        warning_count=len(warnings),
+        violations=violations,
+        raw_report_path=out,
+    )
+
+
+def run_drc(pcb_path: str | Path, report_path: str | Path | None = None) -> VerificationReport:
+    """Run `kicad-cli pcb drc --format json` and parse the resulting report."""
+    binary = _require_kicad_cli()
+    pcb = Path(pcb_path)
+    out = Path(report_path) if report_path else pcb.with_suffix(".drc.json")
+
+    cmd = [
+        binary,
+        "pcb",
+        "drc",
+        "--format",
+        "json",
+        "--severity-all",
+        "-o",
+        str(out),
+        str(pcb),
+    ]
+    out.unlink(missing_ok=True)
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0 or not out.exists():
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"kicad-cli pcb drc failed (exit {proc.returncode}): {detail}")
+
+    data = json.loads(out.read_text(encoding="utf-8"))
+    violations = list(data.get("violations", [])) + list(data.get("unconnected_items", []))
+    errors = [v for v in violations if v.get("severity") == "error"]
+    warnings = [v for v in violations if v.get("severity") == "warning"]
+    return VerificationReport(
+        tool="drc",
+        passed=len(errors) == 0,
+        error_count=len(errors),
+        warning_count=len(warnings),
+        violations=violations,
+        raw_report_path=out,
+    )
+
+
+def export_netlist(sch_path: str | Path, out_path: str | Path) -> Path:
+    """Export a KiCad S-expression netlist via `kicad-cli sch export netlist`."""
+    binary = _require_kicad_cli()
+    out = Path(out_path)
+    cmd = [
+        binary,
+        "sch",
+        "export",
+        "netlist",
+        "--format",
+        "kicadsexpr",
+        "-o",
+        str(out),
+        str(sch_path),
+    ]
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0 or not out.exists():
+        raise RuntimeError(f"kicad-cli netlist export failed: {proc.stderr or proc.stdout}")
+    return out
+
+
+def export_gerbers(pcb_path: str | Path, out_dir: str | Path) -> Path:
+    """Export standard 2-layer Gerber files via `kicad-cli pcb export gerbers`."""
+    binary = _require_kicad_cli()
+    target = Path(out_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        binary,
+        "pcb",
+        "export",
+        "gerbers",
+        "--layers",
+        "F.Cu,B.Cu,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts",
+        "-o",
+        str(target) + "/",
+        str(pcb_path),
+    ]
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"kicad-cli gerber export failed: {proc.stderr or proc.stdout}")
+    return target

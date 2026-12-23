@@ -1,0 +1,95 @@
+"""Command-line interface for Circuiter."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from circuiter.ir.diff import diff_circuits
+from circuiter.ir.schema import CircuitIR
+from circuiter.kicad.cli import run_drc, run_erc
+from circuiter.kicad.generator import generate_kicad_project
+from circuiter.kicad.parser import parse_kicad_project
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="circuiter",
+        description="Circuiter: AI-native PCB design engine (Circuit IR <-> KiCad 8).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_parse = sub.add_parser("parse", help="Parse a KiCad .kicad_sch/.kicad_pcb into compact JSON IR.")
+    p_parse.add_argument("schematic", type=Path, help="Path to .kicad_sch file")
+    p_parse.add_argument("--pcb", type=Path, default=None, help="Optional path to .kicad_pcb file")
+    p_parse.add_argument("-o", "--output", type=Path, default=None, help="Output JSON file")
+
+    p_verify = sub.add_parser("verify", help="Run real kicad-cli ERC and DRC on a KiCad project.")
+    p_verify.add_argument("schematic", type=Path, help="Path to .kicad_sch file")
+    p_verify.add_argument("--pcb", type=Path, default=None, help="Optional path to .kicad_pcb file")
+
+    p_gen = sub.add_parser("generate", help="Generate KiCad 8 files from a CircuitIR JSON file.")
+    p_gen.add_argument("ir_json", type=Path, help="Path to CircuitIR JSON file")
+    p_gen.add_argument("-o", "--out-dir", type=Path, required=True, help="Output directory")
+
+    p_diff = sub.add_parser("diff", help="Compute a hardware diff between two CircuitIR JSON files.")
+    p_diff.add_argument("before", type=Path, help="Before CircuitIR JSON")
+    p_diff.add_argument("after", type=Path, help="After CircuitIR JSON")
+
+    args = parser.parse_args(argv)
+
+    if args.command == "parse":
+        ir = parse_kicad_project(args.schematic, args.pcb)
+        payload = ir.model_dump_json(indent=2)
+        if args.output:
+            args.output.write_text(payload + "\n", encoding="utf-8")
+            print(f"Wrote CircuitIR to {args.output}")
+        else:
+            print(payload)
+        return 0
+
+    if args.command == "verify":
+        if args.pcb is not None and not args.pcb.exists():
+            print(f"Error: requested PCB file not found: {args.pcb}")
+            return 1
+        erc = run_erc(args.schematic)
+        result: dict[str, object] = {
+            "erc": {
+                "passed": erc.passed,
+                "errors": erc.error_count,
+                "warnings": erc.warning_count,
+            }
+        }
+        drc_passed = True
+        pcb_path = args.pcb or args.schematic.with_suffix(".kicad_pcb")
+        if pcb_path.exists():
+            drc = run_drc(pcb_path)
+            drc_passed = drc.passed
+            result["drc"] = {
+                "passed": drc.passed,
+                "errors": drc.error_count,
+                "warnings": drc.warning_count,
+            }
+        print(json.dumps(result, indent=2))
+        return 0 if (erc.passed and drc_passed) else 1
+
+    if args.command == "generate":
+        ir = CircuitIR.model_validate_json(args.ir_json.read_text(encoding="utf-8"))
+        proj = generate_kicad_project(ir, args.out_dir)
+        print(f"Generated KiCad project in {proj.out_dir}")
+        print(f"  Schematic: {proj.sch_path}")
+        print(f"  PCB:       {proj.pcb_path}")
+        return 0
+
+    if args.command == "diff":
+        before = CircuitIR.model_validate_json(args.before.read_text(encoding="utf-8"))
+        after = CircuitIR.model_validate_json(args.after.read_text(encoding="utf-8"))
+        print(diff_circuits(before, after).to_markdown())
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
