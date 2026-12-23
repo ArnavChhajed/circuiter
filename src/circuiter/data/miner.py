@@ -98,12 +98,18 @@ def detect_permissive_license(repo_dir: str | Path) -> Optional[str]:
     if any(tok in low for tok in ("gnu general public license", "gnu affero", "agpl", "gpl-3.0", "gpl-2.0", "all rights reserved. proprietary")):
         return None
 
-    # Check explicit SPDX-License-Identifier tag first
-    spdx_match = re.search(r"SPDX-License-Identifier:\s*([A-Za-z0-9.\-+]+)", text)
+    # Check explicit SPDX-License-Identifier expression first (handle compound AND / OR)
+    spdx_match = re.search(r"SPDX-License-Identifier:\s*([^\r\n]+)", text)
     if spdx_match:
-        ident = spdx_match.group(1).strip()
-        if ident in PERMISSIVE_LICENSES:
-            return ident
+        expr = spdx_match.group(1).strip().rstrip("*/#").strip()
+        # Split on OR first: any single permissive branch satisfies dual-licensing
+        or_branches = [b.strip().strip("()") for b in re.split(r"\s+OR\s+", expr) if b.strip()]
+        for branch in or_branches:
+            and_clauses = [c.strip().strip("()") for c in re.split(r"\s+AND\s+", branch) if c.strip()]
+            if and_clauses and all(c in PERMISSIVE_LICENSES for c in and_clauses):
+                return " AND ".join(and_clauses) if len(and_clauses) > 1 else and_clauses[0]
+        # Explicit SPDX header was present but not fully permissive -> reject immediately
+        return None
 
     if "cern open hardware licence version 2 - permissive" in low or "cern-ohl-p" in low:
         return "CERN-OHL-P-2.0"
