@@ -547,7 +547,12 @@ class CircuiterMCPServer:
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOL_DEFINITIONS}
+                tools = (
+                    TOOL_DEFINITIONS
+                    if self.allow_local_import
+                    else [t for t in TOOL_DEFINITIONS if t["name"] != "import_kicad"]
+                )
+                result = {"tools": tools}
             elif method == "tools/call":
                 tool_name = str(params.get("name", ""))
                 tool_args = params.get("arguments") or {}
