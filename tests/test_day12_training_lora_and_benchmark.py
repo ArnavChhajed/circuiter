@@ -47,7 +47,9 @@ def test_synthetic_generator_all_seeds_pass_kicad_erc_drc_and_datasheet(tmp_path
 
 
 def test_permissive_kicad_miner_license_filtering_and_verification(tmp_path: Path) -> None:
-    # 1. Permissive MIT repo with a real KiCad 8 board
+    from circuiter.pcb.router import route_pcb
+
+    # 1. Permissive MIT repo with a real routed KiCad 8 board (0 ERC / 0 DRC)
     mit_repo = tmp_path / "mit_board_repo"
     mit_repo.mkdir()
     (mit_repo / "LICENSE").write_text(
@@ -59,7 +61,13 @@ def test_permissive_kicad_miner_license_filtering_and_verification(tmp_path: Pat
     add_ldo_3v3_stage(b)
     add_status_led(b)
     ir = b.build()
-    generate_kicad_project(ir, mit_repo / "hw")
+    proj = generate_kicad_project(ir, mit_repo / "hw")
+    route_pcb(proj.pcb_path)
+    # Place sentinel report files to verify miner does NOT overwrite source checkout reports
+    sentinel_erc = proj.sch_path.with_suffix(".erc.json")
+    sentinel_drc = proj.pcb_path.with_suffix(".drc.json")
+    sentinel_erc.write_text('{"sentinel": "erc"}', encoding="utf-8")
+    sentinel_drc.write_text('{"sentinel": "drc"}', encoding="utf-8")
 
     # 2. Copyleft GPL repo -> MUST be rejected
     gpl_repo = tmp_path / "gpl_repo"
@@ -72,7 +80,12 @@ def test_permissive_kicad_miner_license_filtering_and_verification(tmp_path: Pat
     unlic_repo.mkdir()
     generate_kicad_project(ir, unlic_repo / "hw")
 
-    # 4. CERN-OHL-P-2.0 detection check
+    # 4. Compound non-permissive SPDX (MIT AND CC-BY-NC-4.0) -> MUST be rejected
+    nc_repo = tmp_path / "nc_repo"
+    nc_repo.mkdir()
+    (nc_repo / "LICENSE").write_text("SPDX-License-Identifier: MIT AND CC-BY-NC-4.0\n", encoding="utf-8")
+
+    # 5. CERN-OHL-P-2.0 detection check
     cern_repo = tmp_path / "cern_repo"
     cern_repo.mkdir()
     (cern_repo / "LICENSE").write_text("CERN Open Hardware Licence Version 2 - Permissive (CERN-OHL-P-2.0)", encoding="utf-8")
@@ -80,20 +93,26 @@ def test_permissive_kicad_miner_license_filtering_and_verification(tmp_path: Pat
     assert detect_permissive_license(cern_repo) == "CERN-OHL-P-2.0"
     assert detect_permissive_license(gpl_repo) is None
     assert detect_permissive_license(unlic_repo) is None
+    assert detect_permissive_license(nc_repo) is None
 
     sft_out = tmp_path / "mined_sft.jsonl"
-    report = mine_kicad_repositories([mit_repo, gpl_repo, unlic_repo], out_sft_jsonl=sft_out, require_kicad=True)
-    assert report.repos_scanned == 3
-    assert report.repos_rejected_license == 2
+    report = mine_kicad_repositories([mit_repo, gpl_repo, unlic_repo, nc_repo], out_sft_jsonl=sft_out, require_kicad=True)
+    assert report.repos_scanned == 4
+    assert report.repos_rejected_license == 3
     assert report.projects_discovered == 1
     assert report.projects_verified == 1
     assert report.projects_rejected == 0
+    # Source checkout reports must remain untouched
+    assert sentinel_erc.read_text(encoding="utf-8") == '{"sentinel": "erc"}'
+    assert sentinel_drc.read_text(encoding="utf-8") == '{"sentinel": "drc"}'
 
-    # Verify synthesized CircuitBuilder code executes cleanly in the AST sandbox
+    # Verify synthesized CircuitBuilder code executes cleanly in the AST sandbox and preserves pads
     code = ir_to_builder_code(ir)
     ir_roundtrip = execute_builder_code(code)
     assert isinstance(ir_roundtrip, CircuitIR)
     assert len(ir_roundtrip.components) == len(ir.components)
+    for orig, rt in zip(ir.components, ir_roundtrip.components):
+        assert len(rt.pads) == len(orig.pads)
 
 
 def test_lora_dataset_preparation_and_dry_run_script(tmp_path: Path) -> None:
