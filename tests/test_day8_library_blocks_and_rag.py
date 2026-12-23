@@ -151,3 +151,43 @@ def test_temperature_red_light_prompt_and_api_mcp_cli_endpoints(tmp_path: Path, 
     assert rc == 0
     out = capsys.readouterr().out
     assert "BME280" in out
+
+
+def test_day8_review_regressions(tmp_path: Path) -> None:
+    from circuiter.kicad.generator import _default_pad_specs_for_component
+    from circuiter.parts.verified_library import get_verified_part
+
+    # 1. Single-row through-hole pads for 1x4 2.54mm pin headers
+    oled_comp = resolve_verified_part("J_OLED", "ssd1306_oled_hdr", live_sourcing=False)
+    pads = _default_pad_specs_for_component(oled_comp)
+    assert len(pads) == 4
+    assert all(p.pad_type == "thru_hole" and p.drill_mm == 1.0 and p.y_mm == 0.0 for p in pads)
+    assert round(pads[1].x_mm - pads[0].x_mm, 2) == 2.54
+
+    # 2. OLED-only demo design (no sensor) includes I2C pull-ups and passes datasheet checks
+    agent = CircuitAgent(provider_name="demo")
+    res_oled = agent.design("ESP32-C3 board with an OLED display", tmp_path / "oled_only")
+    assert res_oled.succeeded and res_oled.datasheet_report is not None and res_oled.datasheet_report.passed
+
+    # 3. Alarm-without-LED keyword still emits red alert LED
+    res_alarm = agent.design("temperature sensor with an alarm above 30C", tmp_path / "temp_alarm")
+    assert res_alarm.succeeded and res_alarm.ir is not None
+    assert "D_ALERT" in {c.ref for c in res_alarm.ir.components}
+
+    # 4. ESP32-S3-WROOM-1 native USB pad numbers (Table 3: D-=13, D+=14)
+    s3_pins = {p.name: p.number for p in get_verified_part("esp32_s3_wroom_1").pins}
+    assert s3_pins["GPIO19_USB_DN"] == "13"
+    assert s3_pins["GPIO20_USB_DP"] == "14"
+
+    # 5. RP2040 includes core power & QSPI flash pins
+    rp_pins = {p.name for p in get_verified_part("rp2040").pins}
+    assert {"DVDD_1", "DVDD_2", "VREG_IN", "VREG_VOUT", "QSPI_SCLK", "QSPI_SS_N", "QSPI_SD0", "QSPI_SD3"}.issubset(rp_pins)
+
+    # 6. Custom I2C pull-up resistance does not inherit 4.7k LCSC code C23162
+    b = CircuitBuilder(project_name="custom_i2c", summary_simple="Custom I2C pullups")
+    add_i2c_pullups(b, value="2.2k")
+    ir = b.build()
+    for ref in ("R_I2C_SDA", "R_I2C_SCL"):
+        comp = ir.component_by_ref(ref)
+        assert comp is not None and comp.value == "2.2k"
+        assert comp.sourcing.lcsc_part is None
