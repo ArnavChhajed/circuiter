@@ -220,8 +220,10 @@ class CircuitIR(BaseModel):
                 raise ValueError(f"Duplicate component reference '{comp.ref}'.")
             comp_map[comp.ref] = comp
 
-        # 3. Validate net endpoints exist on declared components
+        # 3. Validate net endpoints exist, canonicalize pin names -> numbers,
+        #    and reject conflicting multi-net claims on the same pin.
         seen_nets: set[str] = set()
+        pin_owners: dict[tuple[str, str], str] = {}
         for net in self.nets:
             if net.name in seen_nets:
                 raise ValueError(f"Duplicate net name '{net.name}'.")
@@ -235,10 +237,20 @@ class CircuitIR(BaseModel):
                     raise ValueError(
                         f"Net '{net.name}' references unknown component '{ep.ref}'."
                     )
-                if comp_map[ep.ref].get_pin(ep.pin) is None:
+                resolved_pin = comp_map[ep.ref].get_pin(ep.pin)
+                if resolved_pin is None:
                     raise ValueError(
                         f"Net '{net.name}' references unknown pin '{ep.pin}' on component '{ep.ref}'."
                     )
+                ep.pin = resolved_pin.number
+                pin_key = (ep.ref, resolved_pin.number)
+                prev_net = pin_owners.get(pin_key)
+                if prev_net is not None and prev_net != net.name:
+                    raise ValueError(
+                        f"Pin {ep.ref}.{resolved_pin.number} ({resolved_pin.name}) is already connected "
+                        f"to net '{prev_net}' and cannot also connect to net '{net.name}'."
+                    )
+                pin_owners[pin_key] = net.name
 
         # 4. Validate power rail source_ref exists
         for rail in self.power_rails:

@@ -197,6 +197,14 @@ class CircuitBuilder:
                 )
 
             canonical = (ref, pin.number)
+            for other_name, other_net in self._nets.items():
+                if other_name != net_name and any(
+                    (ep.ref, ep.pin) == canonical for ep in other_net.endpoints
+                ):
+                    raise ValueError(
+                        f"Pin {ref}.{pin.number} ({pin.name}) is already connected to net '{other_name}' "
+                        f"and cannot also connect to net '{net_name}'."
+                    )
             if canonical not in existing:
                 net.endpoints.append(NetEndpoint(ref=ref, pin=pin.number))
                 existing.add(canonical)
