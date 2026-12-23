@@ -20,8 +20,30 @@ class VerificationReport:
     raw_report_path: Path | None = None
 
 
-def _require_kicad_cli() -> str:
+_COMMON_KICAD_PATHS = (
+    # macOS default KiCad app bundle locations
+    "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli",
+    "/Applications/KiCad/kicad-cli",
+    # Windows default KiCad install locations
+    r"C:\Program Files\KiCad\9.0\bin\kicad-cli.exe",
+    r"C:\Program Files\KiCad\8.0\bin\kicad-cli.exe",
+    r"C:\Program Files\KiCad\bin\kicad-cli.exe",
+)
+
+
+def find_kicad_cli() -> str | None:
+    """Locate `kicad-cli` on PATH or in standard macOS/Windows install locations."""
     binary = shutil.which("kicad-cli")
+    if binary:
+        return binary
+    for candidate in _COMMON_KICAD_PATHS:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def _require_kicad_cli() -> str:
+    binary = find_kicad_cli()
     if not binary:
         raise RuntimeError(
             "kicad-cli not found on PATH. Install KiCad 8+ so ERC/DRC verification can run."

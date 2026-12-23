@@ -19,7 +19,7 @@ from circuiter.agent.sandbox import SandboxError, execute_builder_code, extract_
 from circuiter.checks.datasheet import DatasheetCheckReport, run_datasheet_checks
 from circuiter.ir.diff import CircuitDiff, diff_circuits
 from circuiter.ir.schema import CircuitIR
-from circuiter.kicad.cli import VerificationReport, run_drc, run_erc
+from circuiter.kicad.cli import VerificationReport, find_kicad_cli, run_drc, run_erc
 from circuiter.kicad.generator import GeneratedProject, generate_kicad_project
 from circuiter.parts.verified_library import list_verified_parts
 
@@ -118,7 +118,7 @@ class CircuitAgent:
             api_key=api_key,
             base_url=base_url,
         )
-        self.run_kicad_checks = run_kicad_checks and bool(shutil.which("kicad-cli"))
+        self.run_kicad_checks = run_kicad_checks and bool(find_kicad_cli())
         self.trace_logger = trace_logger
 
     def design(

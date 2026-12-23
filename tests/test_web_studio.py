@@ -91,3 +91,30 @@ def test_web_studio_rejects_invalid_board_id_and_unknown_artifact(tmp_path: Path
     assert client.get("/api/boards/..%2Fetc/download/kicad_pcb").status_code in (400, 404)
     assert client.get("/api/boards/not-valid-id").status_code == 400
     assert client.get("/api/boards/0123456789ab").status_code == 404
+
+
+def test_web_studio_works_gracefully_without_kicad_cli(tmp_path: Path, monkeypatch) -> None:
+    from circuiter.web import server as web_server
+
+    monkeypatch.setattr(web_server, "find_kicad_cli", lambda: None)
+    app = create_app(workspace_dir=tmp_path)
+    client = TestClient(app)
+
+    r = client.post(
+        "/api/design",
+        json={
+            "prompt": "USB-C 3.3V sensor board with BME280 and LED",
+            "provider": "demo",
+            "auto_route": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["erc"] is None
+    assert data["drc"] is None
+    assert data["datasheet_report"]["passed"] is True
+    assert len(data["pcb_geometry"]["components"]) >= 5
+    assert len(data["pcb_geometry"]["segments"]) > 0
+    assert client.get(f"/api/boards/{data['board_id']}/download/bom_csv").status_code == 200
+    assert client.get(f"/api/boards/{data['board_id']}/download/cpl_csv").status_code == 200
+    assert client.post(f"/api/boards/{data['board_id']}/export-fab").status_code == 400
