@@ -266,7 +266,11 @@ class DemoProvider:
         want_red_alert = any(k in low for k in ("red led", "red light", "alarm", "alert", "above 30"))
         if want_bme280 and want_red_alert:
             want_esp32 = True
-        want_led = any(k in low for k in ("led", "indicator", "status", "blink", "light")) or not (want_esp32 or want_bme280)
+        want_led = (
+            want_red_alert
+            or any(k in low for k in ("led", "indicator", "status", "blink", "light"))
+            or not (want_esp32 or want_bme280)
+        )
         want_button = any(k in low for k in ("button", "switch", "reset", "boot"))
         want_oled = any(k in low for k in ("oled", "display", "screen", "ssd1306"))
         want_qwiic = any(k in low for k in ("qwiic", "stemma"))
