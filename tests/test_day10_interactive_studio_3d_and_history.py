@@ -145,7 +145,8 @@ def test_day10_drag_reposition_and_kicad_zip_upload_with_security_guard(tmp_path
     assert abs(moved_comp["y_mm"] - 18.0) < 0.2
     assert moved["route_stats"]["segments_added"] > 0
 
-    # 3. Malicious ZIP with path traversal is rejected with 400
+    # 3. Malicious ZIP with path traversal is rejected with 400 and leaves no board dir behind
+    before_dirs = set((tmp_path / "boards").iterdir()) if (tmp_path / "boards").exists() else set()
     bad_buf = io.BytesIO()
     with zipfile.ZipFile(bad_buf, "w") as zf:
         zf.writestr("../../evil.kicad_sch", "(kicad_sch)")
@@ -154,3 +155,84 @@ def test_day10_drag_reposition_and_kicad_zip_upload_with_security_guard(tmp_path
         files={"file": ("evil.zip", bad_buf.getvalue(), "application/zip")},
     )
     assert r_bad.status_code == 400
+    after_dirs = set((tmp_path / "boards").iterdir()) if (tmp_path / "boards").exists() else set()
+    assert after_dirs == before_dirs
+
+
+def test_day10_review_regressions_child_sheet_boundary_csv_formula_origin_and_inplace_reposition(tmp_path: Path) -> None:
+    import pytest
+    from circuiter.kicad.parser import parse_kicad_project
+    from circuiter.pcb.fab_export import export_jlcpcb_bom, export_jlcpcb_cpl
+
+    # 1. Child sheet escaping project directory is rejected
+    outside = tmp_path / "secret.kicad_sch"
+    outside.write_text('(kicad_sch (version 20231120) (generator "test"))', encoding="utf-8")
+    proj_dir = tmp_path / "proj"
+    proj_dir.mkdir()
+    root_sch = proj_dir / "main.kicad_sch"
+    root_sch.write_text(
+        '(kicad_sch (version 20231120) (sheet (at 10 10) (size 10 10) (property "Sheetfile" "../secret.kicad_sch")))',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="escapes project directory"):
+        parse_kicad_project(root_sch)
+
+    # 2. CSV formula prefixes are neutralized & custom PCB origin is detected in CPL
+    b = CircuitBuilder(project_name="formula_origin_test", summary_simple="Formula + custom origin test")
+    add_usbc_power_input(b)
+    add_ldo_3v3_stage(b)
+    ir = b.build()
+    ir.components[0].value = "=1+1"
+    ir.components[0].x_mm = 35.0
+    ir.components[0].y_mm = 42.0
+    custom_pcb = tmp_path / "custom_origin.kicad_pcb"
+    custom_pcb.write_text(
+        '(kicad_pcb (version 20240108) (gr_rect (start 20 30) (end 70 65) (layer "Edge.Cuts")))',
+        encoding="utf-8",
+    )
+    bom_csv = export_jlcpcb_bom(ir, tmp_path / "bom.csv").read_text(encoding="utf-8")
+    cpl_csv = export_jlcpcb_cpl(ir, tmp_path / "cpl.csv", pcb_path=custom_pcb).read_text(encoding="utf-8")
+    assert "'=1+1" in bom_csv
+    assert "'=1+1" in cpl_csv
+    assert "15.000mm,12.000mm" in cpl_csv
+
+    # 3. Root schematic chosen over alphabetically earlier child sheet & in-place reposition preserves custom PCB marker
+    app = create_app(workspace_dir=tmp_path / "ws")
+    client = TestClient(app)
+    b2 = CircuitBuilder(project_name="zeta_root", summary_simple="Root board")
+    add_usbc_power_input(b2)
+    add_ldo_3v3_stage(b2)
+    proj = generate_kicad_project(b2.build(), tmp_path / "hier_src")
+    pcb_text = proj.pcb_path.read_text(encoding="utf-8")
+    pcb_text = pcb_text[:-1] + '\n  (gr_text "CUSTOM_KEEP_MARKER" (at 110 110) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))\n)'
+    proj.pcb_path.write_text(pcb_text, encoding="utf-8")
+    child_sch = tmp_path / "hier_src" / "aaa_child.kicad_sch"
+    child_sch.write_text('(kicad_sch (version 20231120) (generator "test"))', encoding="utf-8")
+    root_text = proj.sch_path.read_text(encoding="utf-8")
+    root_text = root_text[:-1] + '  (sheet (at 10 10) (size 10 10) (property "Sheetfile" "aaa_child.kicad_sch"))\n)'
+    proj.sch_path.write_text(root_text, encoding="utf-8")
+
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(child_sch, arcname="aaa_child.kicad_sch")
+        zf.write(proj.sch_path, arcname=proj.sch_path.name)
+        zf.write(proj.pcb_path, arcname=proj.pcb_path.name)
+        zf.write(proj.pro_path, arcname=proj.pro_path.name)
+
+    r_up = client.post(
+        "/api/boards/upload-zip",
+        files={"file": ("hier.zip", zbuf.getvalue(), "application/zip")},
+    )
+    assert r_up.status_code == 200, r_up.text
+    up = r_up.json()
+    assert up["ir"]["project_name"] == "zeta_root"
+    bid = up["board_id"]
+    assert (tmp_path / "ws" / bid / "aaa_child.kicad_sch").exists()
+
+    ref = up["pcb_geometry"]["components"][0]["ref"]
+    r_mv = client.post(
+        f"/api/boards/{bid}/reposition",
+        json={"moves": [{"ref": ref, "x_mm": 20.0, "y_mm": 16.0}], "auto_route": False},
+    )
+    assert r_mv.status_code == 200, r_mv.text
+    assert "CUSTOM_KEEP_MARKER" in (tmp_path / "ws" / bid / "zeta_root.kicad_pcb").read_text(encoding="utf-8")
