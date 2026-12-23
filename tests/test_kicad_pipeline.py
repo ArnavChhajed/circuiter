@@ -66,3 +66,32 @@ def test_esp32_c3_board_passes_real_kicad_erc_and_roundtrips(tmp_path: Path) -> 
     orig_nets = {n.name: {(e.ref, e.pin) for e in n.endpoints} for n in ir.nets}
     parsed_nets = {n.name: {(e.ref, e.pin) for e in n.endpoints} for n in parsed.nets}
     assert parsed_nets == orig_nets
+
+    # 5. Pure-Python schematic fallback (no kicad-cli, no PCB) must also recover all nets
+    sch_only = tmp_path / "sch_only"
+    sch_only.mkdir()
+    copied_sch = sch_only / proj.sch_path.name
+    copied_sch.write_text(proj.sch_path.read_text(encoding="utf-8"), encoding="utf-8")
+    parsed_fallback = parse_kicad_project(copied_sch, use_kicad_cli=False)
+    fallback_nets = {n.name: {(e.ref, e.pin) for e in n.endpoints} for n in parsed_fallback.nets}
+    assert fallback_nets == orig_nets
+
+    # 6. Verify SOT-223-3 footprint includes 3 leads + thermal tab (4 pads total, 2 for pin 2)
+    pcb_text = proj.pcb_path.read_text(encoding="utf-8")
+    assert '(footprint "circuiter:SOT-223-3"' in pcb_text
+    assert "(size 3.800 2.000)" in pcb_text
+
+
+@pytest.mark.skipif(not HAS_KICAD_CLI, reason="kicad-cli is not installed")
+def test_cli_verify_fails_on_drc_errors_and_missing_explicit_pcb(tmp_path: Path) -> None:
+    from circuiter.cli import main as cli_main
+
+    ir = build_esp32_c3_sensor_board()
+    proj = generate_kicad_project(ir, tmp_path / "cli_board")
+
+    # Missing explicit --pcb must fail
+    assert cli_main(["verify", str(proj.sch_path), "--pcb", str(tmp_path / "nope.kicad_pcb")]) == 1
+
+    # Unrouted board has DRC unconnected errors -> verify must return non-zero
+    assert cli_main(["verify", str(proj.sch_path), "--pcb", str(proj.pcb_path)]) == 1
+

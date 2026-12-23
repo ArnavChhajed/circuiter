@@ -95,3 +95,60 @@ def test_hardware_diff_detects_component_net_cost_and_risk() -> None:
     assert any("Footprint changed on U1" in flag for flag in diff.risk_flags)
     md = diff.to_markdown()
     assert "TPS62130" in md and "Risk Flags" in md
+
+
+def test_ir_canonicalizes_named_pins_and_rejects_multi_net_conflict() -> None:
+    from circuiter import CircuitIR, ComponentSpec, NetEndpoint, NetSpec
+
+    comp = ComponentSpec(
+        ref="U1",
+        name="Sensor",
+        value="BME280",
+        footprint="LGA-8",
+        pins=[
+            PinSpec(number="8", name="VDD", electrical_type=PinElectricalType.POWER_IN),
+            PinSpec(number="1", name="GND", electrical_type=PinElectricalType.POWER_IN),
+        ],
+    )
+    res = ComponentSpec(
+        ref="R1",
+        name="Pullup",
+        value="10k",
+        footprint="R_0603",
+        pins=[PinSpec(number="1", name="1"), PinSpec(number="2", name="2")],
+    )
+    ir = CircuitIR(
+        project_name="named_pin_test",
+        components=[comp, res],
+        nets=[
+            NetSpec(
+                name="3V3",
+                endpoints=[NetEndpoint(ref="U1", pin="VDD"), NetEndpoint(ref="R1", pin="1")],
+            )
+        ],
+    )
+    # Named pin "VDD" is canonicalized to physical pin number "8"
+    assert ir.nets[0].endpoints[0].pin == "8"
+
+    # Two nets claiming the same pin must fail validation
+    with pytest.raises(ValueError, match="already connected to net '3V3'"):
+        CircuitIR(
+            project_name="conflict_test",
+            components=[comp, res],
+            nets=[
+                NetSpec(name="3V3", endpoints=[NetEndpoint(ref="U1", pin="VDD"), NetEndpoint(ref="R1", pin="1")]),
+                NetSpec(name="5V", endpoints=[NetEndpoint(ref="U1", pin="8"), NetEndpoint(ref="R1", pin="2")]),
+            ],
+        )
+
+
+def test_generate_rejects_path_traversal_project_name(tmp_path) -> None:
+    from circuiter.kicad import generate_kicad_project
+
+    b = CircuitBuilder(project_name="../../escape")
+    b.add_component(ref="R1", name="Res", value="1k", footprint="R_0603", pins=[("1", "1"), ("2", "2")])
+    ir = b.build()
+
+    with pytest.raises(ValueError, match="Invalid project_name"):
+        generate_kicad_project(ir, tmp_path / "out")
+
