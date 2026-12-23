@@ -665,6 +665,15 @@ def create_app(
     _PUBLIC_PREFIXES = ("/api/health", "/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/auth/me")
 
     @app.middleware("http")
+    async def _security_headers_middleware(request: Request, call_next: Any) -> Response:
+        resp = await call_next(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        return resp
+
+    @app.middleware("http")
     async def _auth_workspace_middleware(request: Request, call_next: Any) -> Response:
         path = request.url.path
         if path.startswith("/api/") or path == "/mcp":
@@ -1616,6 +1625,43 @@ def create_app(
         state["datasheet_report"] = report.model_dump()
         _save_state(board_id, state)
         return report.model_dump()
+
+    @app.get("/api/boards/{board_id}/cost")
+    def board_cost_estimate(
+        board_id: str,
+        qty: int = Query(default=5, ge=5, le=10000),
+        include_assembly: bool = Query(default=True),
+        live_lookup: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        from circuiter.pcb import estimate_jlcpcb_cost
+
+        state = _load_state(board_id)
+        ir = CircuitIR.model_validate(state["ir"])
+        est = estimate_jlcpcb_cost(
+            ir,
+            quantity=qty,
+            include_assembly=include_assembly,
+            live_lookup=live_lookup,
+        )
+        return est.model_dump()
+
+    @app.get("/api/boards/{board_id}/prefab-check")
+    def board_prefab_check(board_id: str) -> dict[str, Any]:
+        from circuiter.pcb import run_prefab_checklist
+
+        state = _load_state(board_id)
+        ir = CircuitIR.model_validate(state["ir"])
+        bdir = _board_dir(board_id)
+        sch_path = bdir / f"{ir.project_name}.kicad_sch"
+        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+        fab_dir = bdir / "fab"
+        rep = run_prefab_checklist(
+            ir,
+            sch_path=sch_path if sch_path.exists() else None,
+            pcb_path=pcb_path if pcb_path.exists() else None,
+            fab_dir=fab_dir if fab_dir.exists() else None,
+        )
+        return rep.model_dump()
 
     @app.post("/api/boards/{board_id}/export-fab")
     def export_fab(board_id: str) -> dict[str, Any]:
