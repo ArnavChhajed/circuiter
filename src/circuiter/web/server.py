@@ -116,9 +116,10 @@ def _serialize_verif(rep: Any) -> Optional[dict[str, Any]]:
 
 
 def _strip_routed_copper_from_pcb(pcb_text: str, moved_refs: set[str]) -> str:
-    """Remove top-level `(segment ...)` and `(via ...)` blocks on nets connected to `moved_refs`."""
+    """Remove top-level `(segment ...)` and `(via ...)` blocks on moved nets or intersecting moved pads."""
     tree = parse_sexpr(pcb_text)
     affected_net_ids: set[int] = set()
+    moved_pad_boxes: list[tuple[float, float, float, float]] = []
     if isinstance(tree, list):
         for fp in find_all(tree, "footprint"):
             ref = ""
@@ -133,6 +134,12 @@ def _strip_routed_copper_from_pcb(pcb_text: str, moved_refs: set[str]) -> str:
                         break
             if ref not in moved_refs:
                 continue
+            fp_at = find_first(fp, "at")
+            fx = float(fp_at[1]) if (fp_at and len(fp_at) >= 3) else 0.0
+            fy = float(fp_at[2]) if (fp_at and len(fp_at) >= 3) else 0.0
+            frot = float(fp_at[3]) if (fp_at and len(fp_at) >= 4) else 0.0
+            rad = math.radians(-frot)
+            cos_r, sin_r = math.cos(rad), math.sin(rad)
             for pad in find_all(fp, "pad"):
                 net_node = find_first(pad, "net")
                 if net_node and len(net_node) >= 2:
@@ -142,6 +149,50 @@ def _strip_routed_copper_from_pcb(pcb_text: str, moved_refs: set[str]) -> str:
                             affected_net_ids.add(nid)
                     except ValueError:
                         pass
+                pat = find_first(pad, "at")
+                psz = find_first(pad, "size")
+                if pat and psz and len(pat) >= 3 and len(psz) >= 3:
+                    lx, ly = float(pat[1]), float(pat[2])
+                    px = fx + lx * cos_r - ly * sin_r
+                    py = fy + lx * sin_r + ly * cos_r
+                    half = max(float(psz[1]), float(psz[2])) / 2.0 + 0.6
+                    moved_pad_boxes.append((px - half, py - half, px + half, py + half))
+
+        # Any outer-layer segment or via intersecting a moved pad's clearance box must also be re-routed
+        def _hits_pad(x1: float, y1: float, x2: float, y2: float) -> bool:
+            smin_x, smax_x = min(x1, x2), max(x1, x2)
+            smin_y, smax_y = min(y1, y2), max(y1, y2)
+            for bx1, by1, bx2, by2 in moved_pad_boxes:
+                if smax_x >= bx1 and smin_x <= bx2 and smax_y >= by1 and smin_y <= by2:
+                    return True
+            return False
+
+        if moved_pad_boxes:
+            for seg in find_all(tree, "segment"):
+                st = find_first(seg, "start")
+                en = find_first(seg, "end")
+                nt = find_first(seg, "net")
+                if st and en and nt and len(st) >= 3 and len(en) >= 3 and len(nt) >= 2:
+                    if _hits_pad(float(st[1]), float(st[2]), float(en[1]), float(en[2])):
+                        try:
+                            nid = int(nt[1])
+                            if nid > 0:
+                                affected_net_ids.add(nid)
+                        except ValueError:
+                            pass
+            for via in find_all(tree, "via"):
+                at = find_first(via, "at")
+                nt = find_first(via, "net")
+                if at and nt and len(at) >= 3 and len(nt) >= 2:
+                    vx, vy = float(at[1]), float(at[2])
+                    if _hits_pad(vx - 0.5, vy - 0.5, vx + 0.5, vy + 0.5):
+                        try:
+                            nid = int(nt[1])
+                            if nid > 0:
+                                affected_net_ids.add(nid)
+                        except ValueError:
+                            pass
+
     if not affected_net_ids:
         return pcb_text
 
