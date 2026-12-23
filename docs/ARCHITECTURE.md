@@ -104,6 +104,12 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **Accounts, API Keys & Per-User Workspaces (`src/circuiter/web/auth.py`, `src/circuiter/web/server.py`):** Supports local zero-auth mode by default and hosted multi-tenant mode via `--require-auth` / `CIRCUITER_REQUIRE_AUTH=1`. Isolates disk workspaces and DB rows per user across Studio REST endpoints and hosted `POST /mcp` (`Authorization: Bearer circ_...` or `X-API-Key`).
 - **Async Background Jobs & Live SSE Streaming (`src/circuiter/web/jobs.py`):** `POST /api/jobs/design` and `POST /api/jobs/boards/{id}/edit` return `202 Accepted` immediately and execute LLM generation, KiCad ERC/DRC, autorouting, and fab exports on a worker pool while streaming live progress events over `GET /api/jobs/{id}/events` (`text/event-stream`) into the Studio progress bar.
 
+### 16. How Day 12's Training Data Pipeline, LoRA Harness & 50-Task Benchmark Work
+- **Verified Synthetic Edit-Pair Generator (`src/circuiter/data/synthetic.py`, `circuiter generate-synthetic`):** Generates deterministic `(prompt -> CircuitBuilder)` design pairs and `(before_ir + instruction -> edit_code + HardwareDiff)` edit pairs, verifying every board with real `kicad-cli` ERC, DRC, and datasheet sanity checks (`0 ERC / 0 DRC / 0 datasheet errors`) before emitting verified trace and chat-SFT JSONL.
+- **Permissive Open-Source KiCad Repo Miner (`src/circuiter/data/miner.py`, `circuiter mine-kicad`):** Enforces an explicit SPDX permissive license allowlist (`MIT`, `Apache-2.0`, `BSD-2/3-Clause`, `ISC`, `CC0-1.0`, `Unlicense`, `CERN-OHL-P/S/1.2`), rejects GPL/AGPL/unlicensed repos and symlink escapes, verifies discovered KiCad projects with real ERC/DRC + datasheet checks, and synthesizes sandbox-executable `CircuitBuilder` Python code via `ir_to_builder_code`.
+- **Reproducible QLoRA/LoRA Harness (`src/circuiter/data/finetune.py`, `scripts/train_lora.py`, `circuiter prepare-lora`):** Validates, SHA-256 deduplicates, and splits chat-SFT JSONL into `train.jsonl`/`val.jsonl` with reproducible QLoRA 4-bit NF4 presets for 14B–20B open-weight models (`qwen2.5-coder-14b`, `deepseek-coder-v2-lite-16b`, `qwen2.5-coder-7b`, `llama-3.1-8b`) and CPU `--dry-run` validation.
+- **Expanded 50-Task Hardware Benchmark (`src/circuiter/data/benchmark.py`, `circuiter benchmark --suite 50`):** Extends the 20-task suite to 50 tasks (`18` from-scratch designs, `14` iterative edits with Hardware Diff verification, `10` datasheet-error catches, and `8` safety-guardrail rejections).
+
 
 
 

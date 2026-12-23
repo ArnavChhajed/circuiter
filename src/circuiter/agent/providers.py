@@ -419,7 +419,9 @@ class DemoProvider:
             "# Start from the existing CircuitIR (`existing_ir`) and apply the requested edit",
             "b = CircuitBuilder.from_ir(existing_ir)",
         ]
+        matched_any = False
         if any(k in low for k in ("button", "switch", "reset")):
+            matched_any = True
             lines.extend(
                 [
                     'b.add_verified_part("SW_RST", "tactile_switch_4p", role_simple="Added momentary reset push-button.")',
@@ -434,7 +436,8 @@ class DemoProvider:
                     '    b.explain("Edit: Reset Button", "Added tactile push-button with 10k pull-up", "Provides an active-low hardware reset trigger pulled cleanly to 3.3V when idle.")',
                 ]
             )
-        elif any(k in low for k in ("led", "indicator", "status")):
+        if any(k in low for k in ("led", "indicator", "status")):
+            matched_any = True
             lines.extend(
                 [
                     'b.add_verified_part("D_STATUS", "led_0603_green", role_simple="Added green 3.3V status indicator LED.")',
@@ -445,7 +448,7 @@ class DemoProvider:
                     'b.explain("Edit: Status LED", "Added green 0603 LED + 1k resistor on 3V3", "Gives instant visual confirmation that the 3.3V rail is powered.")',
                 ]
             )
-        else:
+        if not matched_any:
             # Generic edit: add a 100nF decoupling capacitor on 3V3
             lines.extend(
                 [
