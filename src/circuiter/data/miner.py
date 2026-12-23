@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -189,43 +190,101 @@ def mine_kicad_repositories(
     sft_lines: list[str] = []
     has_kicad = find_kicad_cli() is not None
 
-    for raw_dir in repo_dirs:
-        repo_path = Path(raw_dir).resolve()
-        spdx = detect_permissive_license(repo_path)
-        if spdx is None:
-            repos_rejected_license += 1
-            continue
-
-        sch_files = sorted(repo_path.rglob("*.kicad_sch"))
-        for sch in sch_files:
-            if not sch.resolve().is_relative_to(repo_path):
+    with tempfile.TemporaryDirectory(prefix="circuiter_mine_reports_") as report_tmp:
+        report_dir = Path(report_tmp)
+        for raw_dir in repo_dirs:
+            repo_path = Path(raw_dir).resolve()
+            spdx = detect_permissive_license(repo_path)
+            if spdx is None:
+                repos_rejected_license += 1
                 continue
-            projects_discovered += 1
-            pcb_candidate = sch.with_suffix(".kicad_pcb")
-            pcb_path: Optional[Path] = (
-                pcb_candidate
-                if pcb_candidate.exists() and pcb_candidate.resolve().is_relative_to(repo_path)
-                else None
-            )
-            try:
-                ir = parse_kicad_project(sch, pcb_path, use_kicad_cli=has_kicad, root_dir=repo_path)
-                ds = run_datasheet_checks(ir)
-                erc_e = 0
-                drc_e = 0
-                if require_kicad and not has_kicad:
-                    raise RuntimeError("kicad-cli not available")
-                if has_kicad:
-                    erc = run_erc(sch)
-                    erc_e = erc.error_count
-                    if pcb_path is not None:
-                        drc = run_drc(pcb_path)
-                        drc_e = sum(
-                            1
-                            for v in drc.violations
-                            if v.get("severity") == "error" and v.get("type") != "unconnected_items"
+
+            sch_files = sorted(repo_path.rglob("*.kicad_sch"))
+            for sch in sch_files:
+                if not sch.resolve().is_relative_to(repo_path):
+                    continue
+                projects_discovered += 1
+                pcb_candidate = sch.with_suffix(".kicad_pcb")
+                pcb_path: Optional[Path] = (
+                    pcb_candidate
+                    if pcb_candidate.exists() and pcb_candidate.resolve().is_relative_to(repo_path)
+                    else None
+                )
+                try:
+                    if pcb_path is None:
+                        raise ValueError("Missing matching .kicad_pcb file for DRC verification")
+                    ir = parse_kicad_project(sch, pcb_path, use_kicad_cli=has_kicad, root_dir=repo_path)
+                    ds = run_datasheet_checks(ir)
+                    erc_e = 0
+                    drc_e = 0
+                    if require_kicad and not has_kicad:
+                        raise RuntimeError("kicad-cli not available")
+                    if has_kicad:
+                        erc = run_erc(sch, report_path=report_dir / f"erc_{projects_discovered}.json")
+                        erc_e = erc.error_count
+                        drc = run_drc(pcb_path, report_path=report_dir / f"drc_{projects_discovered}.json")
+                        drc_e = drc.error_count + (0 if drc.passed or drc.error_count > 0 else 1)
+                    verified = bool(erc_e == 0 and drc_e == 0 and ds.error_count == 0 and len(ir.components) > 0)
+                    if not verified:
+                        projects_rejected += 1
+                        records.append(
+                            MinedProjectRecord(
+                                repo_name=repo_path.name,
+                                license_spdx=spdx,
+                                schematic_path=str(sch),
+                                pcb_path=str(pcb_path),
+                                project_name=ir.project_name,
+                                component_count=len(ir.components),
+                                net_count=len(ir.nets),
+                                erc_errors=erc_e,
+                                drc_errors=drc_e,
+                                datasheet_errors=ds.error_count,
+                                verified=False,
+                                rejection_reason=f"ERC={erc_e}, DRC={drc_e}, DS={ds.error_count}",
+                            )
                         )
-                verified = bool(erc_e == 0 and drc_e == 0 and ds.error_count == 0 and len(ir.components) > 0)
-                if not verified:
+                        continue
+
+                    code = ir_to_builder_code(ir)
+                    prompt = (
+                        f"Design a {ir.board.layers}-layer PCB named '{ir.project_name}' "
+                        f"({ir.board.width_mm}x{ir.board.height_mm} mm): {ir.summary_simple}"
+                    )
+                    sft_obj: dict[str, Any] = {
+                        "messages": [
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            {"role": "user", "content": f"Design a new PCB:\n\n{prompt}"},
+                            {"role": "assistant", "content": f"```python\n{code.strip()}\n```"},
+                        ],
+                        "metadata": {
+                            "source": "oss_kicad_miner",
+                            "repo": repo_path.name,
+                            "license_spdx": spdx,
+                            "project_name": ir.project_name,
+                            "erc_errors": erc_e,
+                            "drc_errors": drc_e,
+                            "datasheet_errors": ds.error_count,
+                        },
+                    }
+                    sft_lines.append(json.dumps(sft_obj))
+                    projects_verified += 1
+                    records.append(
+                        MinedProjectRecord(
+                            repo_name=repo_path.name,
+                            license_spdx=spdx,
+                            schematic_path=str(sch),
+                            pcb_path=str(pcb_path),
+                            project_name=ir.project_name,
+                            component_count=len(ir.components),
+                            net_count=len(ir.nets),
+                            erc_errors=erc_e,
+                            drc_errors=drc_e,
+                            datasheet_errors=ds.error_count,
+                            verified=True,
+                            builder_code=code,
+                        )
+                    )
+                except Exception as exc:
                     projects_rejected += 1
                     records.append(
                         MinedProjectRecord(
@@ -233,75 +292,16 @@ def mine_kicad_repositories(
                             license_spdx=spdx,
                             schematic_path=str(sch),
                             pcb_path=str(pcb_path) if pcb_path else None,
-                            project_name=ir.project_name,
-                            component_count=len(ir.components),
-                            net_count=len(ir.nets),
-                            erc_errors=erc_e,
-                            drc_errors=drc_e,
-                            datasheet_errors=ds.error_count,
+                            project_name=sch.stem,
+                            component_count=0,
+                            net_count=0,
+                            erc_errors=-1,
+                            drc_errors=-1,
+                            datasheet_errors=-1,
                             verified=False,
-                            rejection_reason=f"ERC={erc_e}, DRC={drc_e}, DS={ds.error_count}",
+                            rejection_reason=str(exc),
                         )
                     )
-                    continue
-
-                code = ir_to_builder_code(ir)
-                prompt = (
-                    f"Design a {ir.board.layers}-layer PCB named '{ir.project_name}' "
-                    f"({ir.board.width_mm}x{ir.board.height_mm} mm): {ir.summary_simple}"
-                )
-                sft_obj: dict[str, Any] = {
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": f"Design a new PCB:\n\n{prompt}"},
-                        {"role": "assistant", "content": f"```python\n{code.strip()}\n```"},
-                    ],
-                    "metadata": {
-                        "source": "oss_kicad_miner",
-                        "repo": repo_path.name,
-                        "license_spdx": spdx,
-                        "project_name": ir.project_name,
-                        "erc_errors": erc_e,
-                        "drc_errors": drc_e,
-                        "datasheet_errors": ds.error_count,
-                    },
-                }
-                sft_lines.append(json.dumps(sft_obj))
-                projects_verified += 1
-                records.append(
-                    MinedProjectRecord(
-                        repo_name=repo_path.name,
-                        license_spdx=spdx,
-                        schematic_path=str(sch),
-                        pcb_path=str(pcb_path) if pcb_path else None,
-                        project_name=ir.project_name,
-                        component_count=len(ir.components),
-                        net_count=len(ir.nets),
-                        erc_errors=erc_e,
-                        drc_errors=drc_e,
-                        datasheet_errors=ds.error_count,
-                        verified=True,
-                        builder_code=code,
-                    )
-                )
-            except Exception as exc:
-                projects_rejected += 1
-                records.append(
-                    MinedProjectRecord(
-                        repo_name=repo_path.name,
-                        license_spdx=spdx,
-                        schematic_path=str(sch),
-                        pcb_path=str(pcb_path) if pcb_path else None,
-                        project_name=sch.stem,
-                        component_count=0,
-                        net_count=0,
-                        erc_errors=-1,
-                        drc_errors=-1,
-                        datasheet_errors=-1,
-                        verified=False,
-                        rejection_reason=str(exc),
-                    )
-                )
 
     out_path_str: Optional[str] = None
     if out_sft_jsonl is not None:
