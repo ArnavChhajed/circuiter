@@ -274,6 +274,8 @@ class DemoProvider:
         want_button = any(k in low for k in ("button", "switch", "reset", "boot"))
         want_oled = any(k in low for k in ("oled", "display", "screen", "ssd1306"))
         want_qwiic = any(k in low for k in ("qwiic", "stemma"))
+        if want_oled:
+            want_esp32 = True
 
         slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:28] or "circuiter_board"
         lines: list[str] = [
