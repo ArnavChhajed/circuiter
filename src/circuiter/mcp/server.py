@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
+import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -32,7 +33,12 @@ from circuiter.kicad.cli import run_drc as kicad_run_drc, run_erc as kicad_run_e
 from circuiter.kicad.generator import generate_kicad_project
 from circuiter.kicad.parser import parse_kicad_project
 from circuiter.parts.jlcsearch import JLCSearchClient
-from circuiter.pcb.fab_export import export_jlcpcb_fab_package
+from circuiter.pcb.fab_export import (
+    _sync_placements_from_pcb,
+    export_jlcpcb_bom,
+    export_jlcpcb_cpl,
+    export_jlcpcb_fab_package,
+)
 from circuiter.pcb.router import route_pcb
 
 _BOARD_ID_RE = re.compile(r"^[a-f0-9]{12}$")
@@ -167,6 +173,33 @@ class CircuiterMCPServer:
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
+    @staticmethod
+    def _refresh_fab(ir: CircuitIR, pcb_path: Path, bdir: Path, *, allow_gerbers: bool) -> dict[str, Any]:
+        fab_dir = bdir / "fab"
+        shutil.rmtree(fab_dir, ignore_errors=True)
+        if allow_gerbers:
+            pkg = export_jlcpcb_fab_package(ir, pcb_path, fab_dir)
+            return {
+                "gerbers_zip": str(pkg.gerber_zip),
+                "bom_csv": str(pkg.bom_csv),
+                "cpl_csv": str(pkg.cpl_csv),
+                "bom_rows": pkg.bom_line_count,
+                "cpl_rows": pkg.cpl_part_count,
+                "gerber_count": len(pkg.gerber_files),
+            }
+        fab_dir.mkdir(parents=True, exist_ok=True)
+        bom_csv = export_jlcpcb_bom(ir, fab_dir / "bom_jlcpcb.csv")
+        synced_ir = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir
+        cpl_csv = export_jlcpcb_cpl(synced_ir, fab_dir / "cpl_jlcpcb.csv")
+        return {
+            "gerbers_zip": None,
+            "bom_csv": str(bom_csv),
+            "cpl_csv": str(cpl_csv),
+            "bom_rows": None,
+            "cpl_rows": None,
+            "gerber_count": 0,
+        }
+
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Execute a named MCP tool and return a structured JSON-serializable result."""
         if name == "design_board":
@@ -207,6 +240,7 @@ class CircuiterMCPServer:
         pcb_path = Path(res.pcb_path)
         route_stats = None
         drc_errors = res.drc.error_count if res.drc else 0
+        routed_cleanly = False
         if auto_route:
             rr = route_pcb(pcb_path)
             route_stats = rr.model_dump()
@@ -214,8 +248,9 @@ class CircuiterMCPServer:
             drc_errors = len(
                 [v for v in drc_after.violations if v.get("severity") == "error" and v.get("type") != "unconnected_items"]
             )
+            routed_cleanly = len(rr.unrouted_nets) == 0 and drc_errors == 0
 
-        pkg = export_jlcpcb_fab_package(res.ir, pcb_path, bdir / "fab")
+        fab_info = self._refresh_fab(res.ir, pcb_path, bdir, allow_gerbers=routed_cleanly)
         now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
         state = {
             "board_id": board_id,
@@ -241,9 +276,9 @@ class CircuiterMCPServer:
             "drc_layout_errors": drc_errors,
             "datasheet_passed": res.datasheet_report.passed if res.datasheet_report else True,
             "route_stats": route_stats,
-            "gerbers_zip": str(pkg.gerber_zip),
-            "bom_csv": str(pkg.bom_csv),
-            "cpl_csv": str(pkg.cpl_csv),
+            "gerbers_zip": fab_info["gerbers_zip"],
+            "bom_csv": fab_info["bom_csv"],
+            "cpl_csv": fab_info["cpl_csv"],
             "explanation_md": res.explanation_md,
         }
 
@@ -270,8 +305,15 @@ class CircuiterMCPServer:
 
         rev_pcb = Path(res.pcb_path)
         route_stats = None
+        routed_cleanly = False
         if auto_route:
-            route_stats = route_pcb(rev_pcb).model_dump()
+            rr = route_pcb(rev_pcb)
+            route_stats = rr.model_dump()
+            drc_after = kicad_run_drc(rev_pcb)
+            layout_errs = len(
+                [v for v in drc_after.violations if v.get("severity") == "error" and v.get("type") != "unconnected_items"]
+            )
+            routed_cleanly = len(rr.unrouted_nets) == 0 and layout_errs == 0
 
         for fname in (
             f"{res.ir.project_name}.kicad_pro",
@@ -285,7 +327,7 @@ class CircuiterMCPServer:
             if src.exists():
                 (bdir / fname).write_bytes(src.read_bytes())
 
-        export_jlcpcb_fab_package(res.ir, bdir / f"{res.ir.project_name}.kicad_pcb", bdir / "fab")
+        self._refresh_fab(res.ir, bdir / f"{res.ir.project_name}.kicad_pcb", bdir, allow_gerbers=routed_cleanly)
         now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
         state = {
             **prev,
@@ -313,12 +355,14 @@ class CircuiterMCPServer:
         board_id = str(args.get("board_id", ""))
         state = self._load_state(board_id)
         ir = CircuitIR.model_validate(state["ir"])
-        pcb_path = self._board_dir(board_id) / f"{ir.project_name}.kicad_pcb"
+        bdir = self._board_dir(board_id)
+        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
         rr = route_pcb(pcb_path)
         drc = kicad_run_drc(pcb_path)
         layout_errs = len(
             [v for v in drc.violations if v.get("severity") == "error" and v.get("type") != "unconnected_items"]
         )
+        self._refresh_fab(ir, pcb_path, bdir, allow_gerbers=(len(rr.unrouted_nets) == 0 and layout_errs == 0))
         state["route_stats"] = rr.model_dump()
         self._save_state(board_id, state)
         return {
@@ -360,10 +404,14 @@ class CircuiterMCPServer:
         layout_errs = [
             v for v in drc.violations if v.get("severity") == "error" and v.get("type") != "unconnected_items"
         ]
+        unconnected_errs = [
+            v for v in drc.violations if v.get("severity") == "error" and v.get("type") == "unconnected_items"
+        ]
         return {
             "board_id": board_id,
-            "passed": len(layout_errs) == 0,
+            "passed": drc.error_count == 0,
             "layout_error_count": len(layout_errs),
+            "unconnected_error_count": len(unconnected_errs),
             "total_error_count": drc.error_count,
             "warning_count": drc.warning_count,
             "layout_violations": layout_errs[:20],
@@ -393,6 +441,10 @@ class CircuiterMCPServer:
         bdir = self._board_dir(board_id)
         bdir.mkdir(parents=True, exist_ok=True)
         generate_kicad_project(ir, bdir)
+        # Preserve original user schematic and routed PCB layout when imported
+        (bdir / f"{ir.project_name}.kicad_sch").write_bytes(sch_path.read_bytes())
+        if pcb_path is not None and pcb_path.exists():
+            (bdir / f"{ir.project_name}.kicad_pcb").write_bytes(pcb_path.read_bytes())
         ds = run_datasheet_checks(ir)
         exp = explain_circuit_markdown(ir, datasheet_report=ds)
 
@@ -424,15 +476,10 @@ class CircuiterMCPServer:
         ir = CircuitIR.model_validate(state["ir"])
         bdir = self._board_dir(board_id)
         pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
-        pkg = export_jlcpcb_fab_package(ir, pcb_path, bdir / "fab")
+        fab_info = self._refresh_fab(ir, pcb_path, bdir, allow_gerbers=True)
         return {
             "board_id": board_id,
-            "gerbers_zip": str(pkg.gerber_zip),
-            "bom_csv": str(pkg.bom_csv),
-            "cpl_csv": str(pkg.cpl_csv),
-            "bom_rows": pkg.bom_line_count,
-            "cpl_rows": pkg.cpl_part_count,
-            "gerber_count": len(pkg.gerber_files),
+            **fab_info,
         }
 
     def handle_jsonrpc(self, payload: dict[str, Any]) -> Optional[dict[str, Any]]:
