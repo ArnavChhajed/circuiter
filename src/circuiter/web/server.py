@@ -846,6 +846,9 @@ def create_app(
         now = time.monotonic()
         cutoff = now - window_s
         with _auth_rl_lock:
+            stale_ips = [ip for ip, ts in _auth_rl_hits.items() if not ts or ts[-1] < cutoff]
+            for ip in stale_ips:
+                del _auth_rl_hits[ip]
             hits = [t for t in _auth_rl_hits.get(client_ip, []) if t >= cutoff]
             if len(hits) >= limit:
                 _auth_rl_hits[client_ip] = hits
