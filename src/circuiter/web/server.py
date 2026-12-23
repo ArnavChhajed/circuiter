@@ -34,7 +34,7 @@ from circuiter.agent.loop import CircuitAgent
 from circuiter.checks.datasheet import run_datasheet_checks
 from circuiter.data.traces import TraceLogger
 from circuiter.ir.schema import CircuitIR
-from circuiter.kicad.cli import _require_kicad_cli, run_drc
+from circuiter.kicad.cli import _require_kicad_cli, find_kicad_cli, run_drc
 from circuiter.kicad.sexpr import find_child as find_first, find_children as find_all, parse_sexpr
 from circuiter.parts.jlcsearch import JLCSearchClient
 from circuiter.parts.verified_library import list_verified_parts
@@ -300,10 +300,13 @@ def create_app(
                 _board_locks[board_id] = lock
             return lock
 
+    def _kicad_available() -> bool:
+        return find_kicad_cli() is not None
+
     def _refresh_fab(ir: CircuitIR, pcb_path: Path, bdir: Path, *, allow_export: bool) -> Any:
         fab_dir = bdir / "fab"
         shutil.rmtree(fab_dir, ignore_errors=True)
-        if not allow_export:
+        if not allow_export or not _kicad_available():
             fab_dir.mkdir(parents=True, exist_ok=True)
             export_jlcpcb_bom(ir, fab_dir / "bom_jlcpcb.csv")
             synced_ir = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir
@@ -426,10 +429,12 @@ def create_app(
         bdir = _board_dir(board_id)
         bdir.mkdir(parents=True, exist_ok=True)
 
+        has_kicad = _kicad_available()
         logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
         agent = CircuitAgent(
             provider_name=req.provider,
             model=req.model,
+            run_kicad_checks=has_kicad,
             trace_logger=logger,
         )
         res = agent.design(req.prompt, bdir, max_attempts=3)
@@ -444,8 +449,9 @@ def create_app(
         if req.auto_route:
             rr = autoroute_pcb(pcb_path)
             route_stats = rr.model_dump()
-            drc_after = run_drc(pcb_path)
-            drc_dict = _serialize_verif(drc_after)
+            if has_kicad:
+                drc_after = run_drc(pcb_path)
+                drc_dict = _serialize_verif(drc_after)
             routed_cleanly = len(rr.unrouted_nets) == 0
 
         # Export JLCPCB manufacturing package only when board is routed cleanly
@@ -500,10 +506,12 @@ def create_app(
             rev_dir = bdir / f"rev_{next_ver}"
             rev_dir.mkdir(parents=True, exist_ok=True)
 
+            has_kicad = _kicad_available()
             logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
             agent = CircuitAgent(
                 provider_name=req.provider,
                 model=req.model,
+                run_kicad_checks=has_kicad,
                 trace_logger=logger,
             )
             res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
@@ -518,8 +526,9 @@ def create_app(
             if req.auto_route:
                 rr = autoroute_pcb(rev_pcb_path)
                 route_stats = rr.model_dump()
-                drc_after = run_drc(rev_pcb_path)
-                drc_dict = _serialize_verif(drc_after)
+                if has_kicad:
+                    drc_after = run_drc(rev_pcb_path)
+                    drc_dict = _serialize_verif(drc_after)
                 routed_cleanly = len(rr.unrouted_nets) == 0
 
             # Copy promoted files to board root & refresh fab export cleanly
@@ -581,7 +590,7 @@ def create_app(
             if not pcb_path.exists():
                 raise HTTPException(status_code=404, detail="PCB file not found for board.")
             rr = autoroute_pcb(pcb_path)
-            drc_after = run_drc(pcb_path)
+            drc_after = run_drc(pcb_path) if _kicad_available() else None
             _refresh_fab(ir, pcb_path, bdir, allow_export=(len(rr.unrouted_nets) == 0))
             state["route_stats"] = rr.model_dump()
             state["drc"] = _serialize_verif(drc_after)
@@ -605,6 +614,11 @@ def create_app(
             ir = CircuitIR.model_validate(state["ir"])
             bdir = _board_dir(board_id)
             pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+            if not _kicad_available():
+                raise HTTPException(
+                    status_code=400,
+                    detail="KiCad 8+ (kicad-cli) is required for Gerber export. Install KiCad 8+ (macOS: brew install --cask kicad).",
+                )
             pkg = _refresh_fab(ir, pcb_path, bdir, allow_export=True)
             return {
                 "bom_rows": pkg.bom_line_count,
