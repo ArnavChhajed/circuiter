@@ -441,8 +441,17 @@ class CircuiterMCPServer:
         bdir = self._board_dir(board_id)
         bdir.mkdir(parents=True, exist_ok=True)
         generate_kicad_project(ir, bdir)
-        # Preserve original user schematic and routed PCB layout when imported
+        # Preserve original user schematic (+ sibling hierarchical sheets), project DRC rules, and routed PCB layout
+        for sibling_sch in sch_path.parent.glob("*.kicad_sch"):
+            if sibling_sch != sch_path:
+                (bdir / sibling_sch.name).write_bytes(sibling_sch.read_bytes())
         (bdir / f"{ir.project_name}.kicad_sch").write_bytes(sch_path.read_bytes())
+        src_pro = (pcb_path or sch_path).with_suffix(".kicad_pro")
+        if src_pro.exists():
+            (bdir / f"{ir.project_name}.kicad_pro").write_bytes(src_pro.read_bytes())
+        src_dru = (pcb_path or sch_path).with_suffix(".kicad_dru")
+        if src_dru.exists():
+            (bdir / f"{ir.project_name}.kicad_dru").write_bytes(src_dru.read_bytes())
         if pcb_path is not None and pcb_path.exists():
             (bdir / f"{ir.project_name}.kicad_pcb").write_bytes(pcb_path.read_bytes())
         ds = run_datasheet_checks(ir)
