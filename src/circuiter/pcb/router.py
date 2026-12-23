@@ -73,17 +73,32 @@ def _extract_pcb_routing_data(
     if not isinstance(tree, list):
         raise ValueError(f"Invalid KiCad PCB S-expression: {pcb_path}")
 
-    min_x, min_y, max_x, max_y = 100.0, 100.0, 150.0, 140.0
-    for rect in find_children(tree, "gr_rect"):
-        layer = find_child(rect, "layer")
+    edge_xs: list[float] = []
+    edge_ys: list[float] = []
+    for tag in ("gr_rect", "gr_line", "gr_arc"):
+        for shape in find_children(tree, tag):
+            layer = find_child(shape, "layer")
+            if layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts":
+                for pt_tag in ("start", "mid", "end"):
+                    pt = find_child(shape, pt_tag)
+                    if pt and len(pt) >= 3:
+                        edge_xs.append(float(pt[1]))
+                        edge_ys.append(float(pt[2]))
+    for poly in find_children(tree, "gr_poly"):
+        layer = find_child(poly, "layer")
         if layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts":
-            start = find_child(rect, "start")
-            end = find_child(rect, "end")
-            if start and end and len(start) >= 3 and len(end) >= 3:
-                x1, y1 = float(start[1]), float(start[2])
-                x2, y2 = float(end[1]), float(end[2])
-                min_x, max_x = min(x1, x2), max(x1, x2)
-                min_y, max_y = min(y1, y2), max(y1, y2)
+            pts = find_child(poly, "pts")
+            if pts:
+                for xy in find_children(pts, "xy"):
+                    if len(xy) >= 3:
+                        edge_xs.append(float(xy[1]))
+                        edge_ys.append(float(xy[2]))
+
+    if edge_xs and edge_ys:
+        min_x, max_x = min(edge_xs), max(edge_xs)
+        min_y, max_y = min(edge_ys), max(edge_ys)
+    else:
+        min_x, min_y, max_x, max_y = 100.0, 100.0, 150.0, 140.0
 
     net_names: dict[int, str] = {}
     for net_node in find_children(tree, "net"):
