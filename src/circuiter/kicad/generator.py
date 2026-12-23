@@ -298,17 +298,19 @@ def _default_pad_specs_for_component(comp: ComponentSpec) -> list[PadSpec]:
     if "PINHEADER_1X" in fp_upper and n >= 1:
         pitch_match = re.search(r"P(\d+(?:\.\d+)?)MM", fp_upper)
         pitch = float(pitch_match.group(1)) if pitch_match else 2.54
+        pad_diam = round(max(0.5, min(1.7, pitch - 0.35)), 3)
+        drill_diam = round(max(0.3, min(1.0, pad_diam * 0.6)), 3)
         start_x = -((n - 1) * pitch) / 2.0
         return [
             PadSpec(
                 pin_number=pin.number,
                 x_mm=round(start_x + idx * pitch, 3),
                 y_mm=0.0,
-                width_mm=1.7,
-                height_mm=1.7,
+                width_mm=pad_diam,
+                height_mm=pad_diam,
                 pad_type="thru_hole",
                 shape="rect" if idx == 0 else "circle",
-                drill_mm=1.0,
+                drill_mm=drill_diam,
             )
             for idx, pin in enumerate(comp.pins)
         ]
