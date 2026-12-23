@@ -410,6 +410,29 @@ class DemoProvider:
                     ]
                 )
 
+        want_mounting = any(k in low for k in ("mounting hole", "m3 hole", "corner hole"))
+        want_power_header = (not want_esp32) and any(k in low for k in ("breakout", "output header", "power header"))
+        if want_power_header:
+            lines.extend(
+                [
+                    "",
+                    "# 2.54mm 4-pin regulated 3.3V / GND breakout output header",
+                    'j_out = b.add_verified_part("J_OUT", "pin_header_1x4", value="3V3/GND Out", role_simple="Provides regulated 3.3V and GND pins for breadboards or external loads.")',
+                    'j_out.x_mm = 142.0',
+                    'j_out.y_mm = 117.5',
+                    'b.connect("3V3", ("J_OUT", "1"), ("J_OUT", "2"), is_power=True, voltage_v=3.3)',
+                    'b.connect("GND", ("J_OUT", "3"), ("J_OUT", "4"), is_power=True, voltage_v=0.0)',
+                ]
+            )
+        if want_mounting:
+            lines.extend(
+                [
+                    "",
+                    "# Corner M3 mounting holes",
+                    "b.add_mounting_holes(hole_diameter_mm=3.2)",
+                ]
+            )
+
         lines.append("")
         lines.append("ir = b.build()")
         return "\n".join(lines)
