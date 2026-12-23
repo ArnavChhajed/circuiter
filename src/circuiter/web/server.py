@@ -119,7 +119,8 @@ def _strip_routed_copper_from_pcb(pcb_text: str, moved_refs: set[str]) -> str:
     """Remove top-level `(segment ...)` and `(via ...)` blocks on moved nets or intersecting moved pads."""
     tree = parse_sexpr(pcb_text)
     affected_net_ids: set[int] = set()
-    moved_pad_boxes: list[tuple[float, float, float, float]] = []
+    # (cx, cy, radius_mm, is_thru_hole, copper_layers)
+    moved_pads: list[tuple[float, float, float, bool, set[str]]] = []
     if isinstance(tree, list):
         for fp in find_all(tree, "footprint"):
             ref = ""
@@ -151,47 +152,65 @@ def _strip_routed_copper_from_pcb(pcb_text: str, moved_refs: set[str]) -> str:
                         pass
                 pat = find_first(pad, "at")
                 psz = find_first(pad, "size")
+                players = find_first(pad, "layers")
                 if pat and psz and len(pat) >= 3 and len(psz) >= 3:
                     lx, ly = float(pat[1]), float(pat[2])
                     px = fx + lx * cos_r - ly * sin_r
                     py = fy + lx * sin_r + ly * cos_r
-                    half = max(float(psz[1]), float(psz[2])) / 2.0 + 0.6
-                    moved_pad_boxes.append((px - half, py - half, px + half, py + half))
+                    radius = max(float(psz[1]), float(psz[2])) / 2.0 + 0.6
+                    layer_tokens = [str(tok) for tok in players[1:]] if players else ["F.Cu"]
+                    is_thru = "*.Cu" in layer_tokens or (len(pad) >= 3 and str(pad[2]) == "thru_hole")
+                    cu_layers = {t for t in layer_tokens if t.endswith(".Cu") and t != "*.Cu"}
+                    if not cu_layers and not is_thru:
+                        cu_layers = {"F.Cu"}
+                    moved_pads.append((px, py, radius, is_thru, cu_layers))
 
-        # Any outer-layer segment or via intersecting a moved pad's clearance box must also be re-routed
-        def _hits_pad(x1: float, y1: float, x2: float, y2: float) -> bool:
-            smin_x, smax_x = min(x1, x2), max(x1, x2)
-            smin_y, smax_y = min(y1, y2), max(y1, y2)
-            for bx1, by1, bx2, by2 in moved_pad_boxes:
-                if smax_x >= bx1 and smin_x <= bx2 and smax_y >= by1 and smin_y <= by2:
-                    return True
-            return False
+        def _point_to_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+            dx, dy = x2 - x1, y2 - y1
+            len_sq = dx * dx + dy * dy
+            if len_sq <= 1e-12:
+                return math.hypot(px - x1, py - y1)
+            t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
+            return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
 
-        if moved_pad_boxes:
+        if moved_pads:
             for seg in find_all(tree, "segment"):
                 st = find_first(seg, "start")
                 en = find_first(seg, "end")
                 nt = find_first(seg, "net")
+                ly = find_first(seg, "layer")
+                wd = find_first(seg, "width")
                 if st and en and nt and len(st) >= 3 and len(en) >= 3 and len(nt) >= 2:
-                    if _hits_pad(float(st[1]), float(st[2]), float(en[1]), float(en[2])):
-                        try:
-                            nid = int(nt[1])
-                            if nid > 0:
-                                affected_net_ids.add(nid)
-                        except ValueError:
-                            pass
+                    seg_layer = str(ly[1]) if (ly and len(ly) >= 2) else "F.Cu"
+                    seg_half_w = (float(wd[1]) / 2.0) if (wd and len(wd) >= 2) else 0.125
+                    x1, y1, x2, y2 = float(st[1]), float(st[2]), float(en[1]), float(en[2])
+                    for px, py, radius, is_thru, cu_layers in moved_pads:
+                        if not is_thru and seg_layer not in cu_layers:
+                            continue
+                        if _point_to_seg_dist(px, py, x1, y1, x2, y2) <= (radius + seg_half_w):
+                            try:
+                                nid = int(nt[1])
+                                if nid > 0:
+                                    affected_net_ids.add(nid)
+                            except ValueError:
+                                pass
+                            break
             for via in find_all(tree, "via"):
                 at = find_first(via, "at")
                 nt = find_first(via, "net")
+                sz = find_first(via, "size")
                 if at and nt and len(at) >= 3 and len(nt) >= 2:
                     vx, vy = float(at[1]), float(at[2])
-                    if _hits_pad(vx - 0.5, vy - 0.5, vx + 0.5, vy + 0.5):
-                        try:
-                            nid = int(nt[1])
-                            if nid > 0:
-                                affected_net_ids.add(nid)
-                        except ValueError:
-                            pass
+                    via_r = (float(sz[1]) / 2.0) if (sz and len(sz) >= 2) else 0.3
+                    for px, py, radius, _is_thru, _cu_layers in moved_pads:
+                        if math.hypot(px - vx, py - vy) <= (radius + via_r):
+                            try:
+                                nid = int(nt[1])
+                                if nid > 0:
+                                    affected_net_ids.add(nid)
+                            except ValueError:
+                                pass
+                            break
 
     if not affected_net_ids:
         return pcb_text
