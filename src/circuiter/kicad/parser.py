@@ -162,23 +162,48 @@ def _parse_pcb_metadata(
     return board, placements, fallback_nets
 
 
+def _collect_schematic_trees(root_sch: Path) -> list[tuple[Path, list[Any]]]:
+    """Recursively load a root KiCad schematic and any referenced hierarchical child sheets."""
+    visited: set[Path] = set()
+    trees: list[tuple[Path, list[Any]]] = []
+
+    def _visit(sch_file: Path) -> None:
+        resolved = sch_file.resolve()
+        if resolved in visited or not resolved.exists():
+            return
+        visited.add(resolved)
+        tree = parse_sexpr(resolved.read_text(encoding="utf-8"))
+        if not isinstance(tree, list):
+            raise ValueError(f"Invalid KiCad schematic S-expression: {resolved}")
+        trees.append((resolved, tree))
+        for sheet_node in find_children(tree, "sheet"):
+            props = _prop_map(sheet_node)
+            sheet_rel = props.get("Sheetfile") or props.get("Sheet file")
+            if sheet_rel:
+                _visit(resolved.parent / sheet_rel)
+
+    _visit(root_sch)
+    return trees
+
+
 def parse_kicad_project(
     sch_path: str | Path,
     pcb_path: str | Path | None = None,
     *,
     use_kicad_cli: bool = True,
 ) -> CircuitIR:
-    """Parse a KiCad 8 schematic (and optional PCB) into a compact CircuitIR."""
+    """Parse a KiCad 8 schematic (including hierarchical child sheets) and optional PCB into CircuitIR."""
     sch_file = Path(sch_path)
     if not sch_file.exists():
         raise FileNotFoundError(f"Schematic file not found: {sch_file}")
 
     pcb_file = Path(pcb_path) if pcb_path else sch_file.with_suffix(".kicad_pcb")
-    sch_tree = parse_sexpr(sch_file.read_text(encoding="utf-8"))
-    if not isinstance(sch_tree, list):
-        raise ValueError(f"Invalid KiCad schematic S-expression: {sch_file}")
+    sheet_trees = _collect_schematic_trees(sch_file)
+    sch_tree = sheet_trees[0][1]
 
-    lib_pins = _parse_lib_symbol_pins(sch_tree)
+    lib_pins: dict[str, list[PinSpec]] = {}
+    for _, tree in sheet_trees:
+        lib_pins.update(_parse_lib_symbol_pins(tree))
 
     board = BoardSpec()
     placements: dict[str, tuple[float, float, float]] = {}
@@ -187,50 +212,53 @@ def parse_kicad_project(
         board, placements, pcb_nets = _parse_pcb_metadata(pcb_file)
 
     components: list[ComponentSpec] = []
-    for sym in find_children(sch_tree, "symbol"):
-        lib_id_node = find_child(sym, "lib_id")
-        if not lib_id_node or len(lib_id_node) < 2:
-            continue
-        lib_id = str(lib_id_node[1])
-        props = _prop_map(sym)
-        ref = props.get("Reference", "")
-        if not ref or ref.startswith("#"):
-            # Skip KiCad power flags / virtual symbols (#PWR, #FLG)
-            continue
+    seen_refs: set[str] = set()
+    for _, tree in sheet_trees:
+        for sym in find_children(tree, "symbol"):
+            lib_id_node = find_child(sym, "lib_id")
+            if not lib_id_node or len(lib_id_node) < 2:
+                continue
+            lib_id = str(lib_id_node[1])
+            props = _prop_map(sym)
+            ref = props.get("Reference", "")
+            if not ref or ref.startswith("#") or ref in seen_refs:
+                # Skip KiCad power flags / virtual symbols (#PWR, #FLG) and duplicates
+                continue
+            seen_refs.add(ref)
 
-        value = props.get("Value", ref)
-        footprint = props.get("Footprint", "UNKNOWN") or "UNKNOWN"
-        lcsc = props.get("LCSC") or None
-        datasheet = props.get("Datasheet")
-        if datasheet in {None, "", "~"}:
-            datasheet = None
+            value = props.get("Value", ref)
+            footprint = props.get("Footprint", "UNKNOWN") or "UNKNOWN"
+            lcsc = props.get("LCSC") or None
+            datasheet = props.get("Datasheet")
+            if datasheet in {None, "", "~"}:
+                datasheet = None
 
-        pins = list(lib_pins.get(lib_id, []))
-        if not pins:
-            # Fallback to pin numbers declared on the symbol instance
-            for pnode in find_children(sym, "pin"):
-                if len(pnode) >= 2:
-                    pnum = str(pnode[1])
-                    pins.append(PinSpec(number=pnum, name=pnum))
-        if not pins:
-            pins = [PinSpec(number="1", name="1")]
+            pins = list(lib_pins.get(lib_id, []))
+            if not pins:
+                # Fallback to pin numbers declared on the symbol instance
+                for pnode in find_children(sym, "pin"):
+                    if len(pnode) >= 2:
+                        pnum = str(pnode[1])
+                        pins.append(PinSpec(number=pnum, name=pnum))
+            if not pins:
+                pins = [PinSpec(number="1", name="1")]
 
-        x_mm, y_mm, rot = placements.get(ref, (None, None, 0.0))
-        components.append(
-            ComponentSpec(
-                ref=ref,
-                name=props.get("PartName") or lib_id.split(":")[-1],
-                value=value,
-                category=props.get("Category", "misc"),
-                footprint=footprint,
-                pins=pins,
-                sourcing=PartSourcing(lcsc_part=lcsc, datasheet_url=datasheet),
-                role_simple=props.get("Role", ""),
-                x_mm=x_mm,
-                y_mm=y_mm,
-                rotation_deg=rot,
+            x_mm, y_mm, rot = placements.get(ref, (None, None, 0.0))
+            components.append(
+                ComponentSpec(
+                    ref=ref,
+                    name=props.get("PartName") or lib_id.split(":")[-1],
+                    value=value,
+                    category=props.get("Category", "misc"),
+                    footprint=footprint,
+                    pins=pins,
+                    sourcing=PartSourcing(lcsc_part=lcsc, datasheet_url=datasheet),
+                    role_simple=props.get("Role", ""),
+                    x_mm=x_mm,
+                    y_mm=y_mm,
+                    rotation_deg=rot,
+                )
             )
-        )
 
     # Extract nets: prefer kicad-cli netlist export for true schematic connectivity
     nets: list[NetSpec] = []
