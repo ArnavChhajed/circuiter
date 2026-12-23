@@ -108,3 +108,52 @@ def test_full_20_task_benchmark_passes_and_cli_check_works(tmp_path: Path) -> No
     ir_file = tmp_path / "clean.circuiter.json"
     ir_file.write_text(_build_base_esp32_sensor_ir().model_dump_json(indent=2), encoding="utf-8")
     assert cli_main(["check", str(ir_file)]) == 0
+
+
+def test_review_regressions_voltage_cc_short_spi_sclk_unchecked_traces_and_required_parts(tmp_path: Path) -> None:
+    from circuiter.data.benchmark import _missing_required_parts
+
+    # 1. Unchecked KiCad runs must NOT be logged as verified training data
+    unchecked_trace = tmp_path / "unchecked.jsonl"
+    logger = TraceLogger(unchecked_trace, opt_in=True, verified_only=True)
+    agent_unchecked = CircuitAgent(provider_name="demo", run_kicad_checks=False, trace_logger=logger)
+    res = agent_unchecked.design("USB-C 3.3V power board", tmp_path / "unchecked_out")
+    assert res.succeeded is True
+    assert not unchecked_trace.exists()
+
+    # 2. Explicit NetSpec.voltage_v (VCC_SENSOR=5V) caught, +2.5V NOT misread as 5V,
+    #    shorted USB-C CC1/CC2 caught, SPI_SCLK passes, I2C_CLK/I2C_DATA caught.
+    b = CircuitBuilder("edge_cases", "Edge case datasheet checks")
+    b.add_verified_part("J1", "usb_c_power_6p")
+    b.add_verified_part("R_CC", "resistor_0603", value="5.1k")
+    b.add_verified_part("U3", "bme280")
+    b.add_verified_part("U4", "bme280")
+
+    # Shorted CC1 & CC2 sharing one 5.1k resistor
+    b.connect("USB_CC_SHARED", ("J1", "CC1"), ("J1", "CC2"), ("R_CC", "1"))
+    b.connect("GND", ("J1", "GND"), ("J1", "GND_2"), ("R_CC", "2"), ("U3", "GND_1"), ("U3", "GND_2"), ("U4", "GND_1"), ("U4", "GND_2"))
+    # Explicit 5V via connect(voltage_v=5.0) without add_power_rail
+    b.connect("VCC_SENSOR", ("U3", "VDD"), ("U3", "VDDIO"), is_power=True, voltage_v=5.0)
+    # +2.5V rail name must NOT be misread as 5V
+    b.connect("+2.5V", ("U4", "VDD"), ("U4", "VDDIO"), is_power=True)
+    # SPI_SCLK must NOT trigger I2C_PULLUPS; I2C_CLK and I2C_DATA MUST trigger it
+    b.connect("SPI_SCLK", ("U3", "SCK"))
+    b.connect("I2C_CLK", ("U4", "SCK"))
+    b.connect("I2C_DATA", ("U4", "SDI"))
+
+    report = run_datasheet_checks(b.build())
+    abs_max_comps = {c for f in report.findings if f.rule_id == "ABS_MAX_VOLTAGE" for c in f.components}
+    assert "U3" in abs_max_comps
+    assert "U4" not in abs_max_comps
+
+    cc_findings = [f for f in report.findings if f.rule_id == "USB_C_CC_PULLDOWNS"]
+    assert any("shorted" in f.title.lower() for f in cc_findings)
+
+    i2c_nets = {n for f in report.findings if f.rule_id == "I2C_PULLUPS" for n in f.nets}
+    assert "SPI_SCLK" not in i2c_nets
+    assert {"I2C_CLK", "I2C_DATA"}.issubset(i2c_nets)
+
+    # 3. Benchmark required-parts gate rejects missing requested parts
+    base_ir = _build_base_esp32_sensor_ir()
+    assert _missing_required_parts(base_ir.components, ["ESP32", "BME280"]) == []
+    assert _missing_required_parts(base_ir.components, ["ESP32", "SW"]) == ["SW"]
