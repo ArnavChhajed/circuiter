@@ -37,7 +37,7 @@ COPY scripts ./scripts
 
 RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip \
-    && /opt/venv/bin/pip install . \
+    && /opt/venv/bin/pip install . "psycopg[binary]>=3.1,<4.0" \
     && chown -R circuiter:circuiter /opt/venv /app
 
 ENV PATH="/opt/venv/bin:${PATH}"
