@@ -50,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "verify":
+        if args.pcb is not None and not args.pcb.exists():
+            print(f"Error: requested PCB file not found: {args.pcb}")
+            return 1
         erc = run_erc(args.schematic)
         result: dict[str, object] = {
             "erc": {
@@ -58,16 +61,18 @@ def main(argv: list[str] | None = None) -> int:
                 "warnings": erc.warning_count,
             }
         }
+        drc_passed = True
         pcb_path = args.pcb or args.schematic.with_suffix(".kicad_pcb")
         if pcb_path.exists():
             drc = run_drc(pcb_path)
+            drc_passed = drc.passed
             result["drc"] = {
                 "passed": drc.passed,
                 "errors": drc.error_count,
                 "warnings": drc.warning_count,
             }
         print(json.dumps(result, indent=2))
-        return 0 if erc.passed else 1
+        return 0 if (erc.passed and drc_passed) else 1
 
     if args.command == "generate":
         ir = CircuitIR.model_validate_json(args.ir_json.read_text(encoding="utf-8"))
