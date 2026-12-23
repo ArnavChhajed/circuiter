@@ -255,14 +255,15 @@ def _pad_layout_for_component(comp: ComponentSpec) -> list[tuple[str, float, flo
             (comp.pins[0].number, -0.8, 0.0, 0.8, 0.9),
             (comp.pins[1].number, 0.8, 0.0, 0.8, 0.9),
         ]
-    if n == 3 and "SOT-223" in fp_upper:
-        # Standard SOT-223-3_TabPin2 land pattern: 3 leads along bottom (2.30mm pitch)
-        # plus the top thermal tab electrically connected to pin 2 (VOUT on AMS1117).
+    if n in {3, 4} and "SOT-223" in fp_upper:
+        # Standard SOT-223-3 land pattern: 3 leads along bottom (2.30mm pitch)
+        # plus the top thermal tab (pin 4 when declared explicitly, else pin 2).
+        tab_pin = comp.pins[3].number if n == 4 else comp.pins[1].number
         return [
             (comp.pins[0].number, -2.30, 3.15, 0.95, 2.00),
             (comp.pins[1].number, 0.00, 3.15, 0.95, 2.00),
             (comp.pins[2].number, 2.30, 3.15, 0.95, 2.00),
-            (comp.pins[1].number, 0.00, -3.15, 3.80, 2.00),
+            (tab_pin, 0.00, -3.15, 3.80, 2.00),
         ]
     if n == 3:
         # Standard SOT-23 3-pad layout (pins 1 & 2 on bottom, pin 3 centered on top)
