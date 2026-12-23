@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from circuiter import CircuitBuilder, JLCSearchClient, list_verified_parts, resolve_verified_part
-from circuiter.kicad import generate_kicad_project, run_drc, run_erc
+from circuiter.kicad import generate_kicad_project, parse_kicad_project, run_drc, run_erc
 from circuiter.parts import (
     fetch_and_parse_footprint,
     normalize_lcsc_code,
@@ -218,3 +218,43 @@ def test_verified_library_and_builder_with_real_easyeda_pads(tmp_path: Path) -> 
             v for v in drc.violations if v.get("severity") == "error" and v.get("type") != "unconnected_items"
         ]
         assert layout_errors == []
+
+    # Round-trip PCB parsing must preserve exact EasyEDA PadSpec geometry
+    parsed = parse_kicad_project(proj.sch_path, proj.pcb_path)
+    parsed_u1 = next(c for c in parsed.components if c.ref == "U1")
+    assert len(parsed_u1.pads) == 4
+    assert any(p.width_mm == pytest.approx(2.34, abs=0.01) and p.height_mm == pytest.approx(3.60, abs=0.01) for p in parsed_u1.pads)
+
+
+def test_easyeda_usb_c_slots_locating_holes_and_passive_value_override(tmp_path: Path) -> None:
+    usb_c_payload = {
+        "title": "TYPE-C 16PIN 2MD(073)",
+        "packageDetail": {
+            "title": "USB-C-SMD_TYPE-C-16PIN-2MD-073",
+            "dataStr": {
+                "head": {"x": 4000.0, "y": 3000.0, "c_para": {"package": "USB-C-SMD_TYPE-C-16PIN-2MD-073"}},
+                "shape": [
+                    "PAD~RECT~4001.378~3000~2.1654~4.3307~1~~A4B9~0~~0~gge20~0~~Y~0~0~0.1969~0,0",
+                    "HOLE~3999.449~3004.213~1.378~gge152~0",
+                    "PAD~OVAL~3993.799~3002.165~4.3307~7.4803~11~~13~1.1811~~0~gge114~5.1181~~Y~0~0~0.1969~0,0",
+                ],
+            },
+        },
+    }
+    fp = parse_easyeda_footprint("C2765186", usb_c_payload)
+    assert len(fp.pads) == 3
+    holes = [p for p in fp.pads if p.pad_type == "np_thru_hole"]
+    slots = [p for p in fp.pads if p.drill_oval_mm is not None]
+    assert len(holes) == 1 and holes[0].drill_mm == pytest.approx(0.7, abs=0.01)
+    assert len(slots) == 1 and slots[0].drill_mm == pytest.approx(0.6, abs=0.01)
+    assert slots[0].drill_oval_mm == pytest.approx(1.3, abs=0.01)
+
+    # Custom passive value without lcsc_override must NOT reuse default 10k LCSC C25804
+    r_custom = resolve_verified_part("R2", "resistor_0603", value="4.7k")
+    assert r_custom.value == "4.7k"
+    assert r_custom.sourcing.lcsc_part is None
+
+    # Default value keeps C25804
+    r_default = resolve_verified_part("R3", "resistor_0603", value="10k")
+    assert r_default.sourcing.lcsc_part == "C25804"
+
