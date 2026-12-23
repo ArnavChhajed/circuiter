@@ -159,6 +159,11 @@ def auto_place_board(
     placed_boxes: list[tuple[float, float, float, float]] = []
     placed_coords: dict[str, tuple[float, float]] = {}
 
+    # Reserve corner/mechanical mounting hole keepouts before placing components
+    for mh in out.board.mounting_holes:
+        mh_r = mh.pad_mm / 2.0 + 0.5
+        placed_boxes.append((BOARD_ORIGIN_X_MM + mh.x_mm, BOARD_ORIGIN_Y_MM + mh.y_mm, mh_r, mh_r))
+
     # Preserve pre-placed components when force=False
     remaining: list[ComponentSpec] = []
     for comp in out.components:

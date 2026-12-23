@@ -19,7 +19,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from circuiter.ir.schema import CircuitIR
-from circuiter.kicad.cli import export_gerbers
+from circuiter.kicad.cli import detect_pcb_layer_count, export_gerbers
 from circuiter.kicad.generator import _safe_project_stem
 from circuiter.kicad.sexpr import find_child, find_children, parse_sexpr
 from circuiter.pcb.placement import BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
@@ -37,6 +37,7 @@ class FabPackage(BaseModel):
     drill_files: list[str] = Field(default_factory=list)
     bom_line_count: int
     cpl_part_count: int
+    layers: int = 2
 
 
 def export_jlcpcb_bom(ir: CircuitIR, out_csv: str | Path) -> Path:
@@ -170,7 +171,8 @@ def export_jlcpcb_fab_package(
     root.mkdir(parents=True, exist_ok=True)
     gerber_dir = root / "gerbers"
 
-    export_gerbers(pcb, gerber_dir)
+    layer_count = max(ir.board.layers, detect_pcb_layer_count(pcb))
+    export_gerbers(pcb, gerber_dir, layers=layer_count)
     gerber_files = sorted(
         p for p in gerber_dir.iterdir() if p.is_file() and p.suffix.lower() != ".drl"
     )
@@ -208,4 +210,5 @@ def export_jlcpcb_fab_package(
         drill_files=[f.name for f in drill_files],
         bom_line_count=bom_lines,
         cpl_part_count=len(ir.components),
+        layers=layer_count,
     )

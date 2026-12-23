@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import heapq
 import math
+import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -38,6 +40,33 @@ class RouteResult(BaseModel):
     segments_added: int
     vias_added: int
     unrouted_nets: list[str] = Field(default_factory=list)
+    power_nets_routed: int = 0
+    signal_track_width_mm: float = 0.25
+    power_track_width_mm: float = 0.40
+    freerouting_available: bool = False
+
+
+_POWER_NET_RE = re.compile(
+    r"^(?:GND|AGND|DGND|PGND|VSS|VCC|VDD|VDDIO|VBUS|VBAT|VIN|VOUT|PWR|3V3|3\.3V|5V|5\.0V|12V|24V)(?:[_0-9A-Z]*)$",
+    re.IGNORECASE,
+)
+
+
+def is_power_net_name(net_name: str) -> bool:
+    """Return True when a net name represents a power or ground rail needing wider copper."""
+    return bool(_POWER_NET_RE.match(net_name.strip()))
+
+
+def find_freerouting() -> Optional[list[str]]:
+    """Locate Freerouting CLI binary or FREEROUTING_JAR + java on the host."""
+    fr_bin = shutil.which("freerouting")
+    if fr_bin:
+        return [fr_bin]
+    jar_env = os.environ.get("FREEROUTING_JAR")
+    java_bin = shutil.which("java")
+    if jar_env and java_bin and Path(jar_env).is_file():
+        return [java_bin, "-jar", jar_env]
+    return None
 
 
 @dataclass
@@ -239,14 +268,22 @@ def route_pcb(
     *,
     grid_mm: float = 0.5,
     track_width_mm: float = 0.25,
+    power_track_width_mm: float = 0.40,
+    power_nets: Optional[set[str]] = None,
     via_size_mm: float = 0.6,
     via_drill_mm: float = 0.3,
     clearance_mm: float = 0.35,
     out_pcb_path: Optional[str | Path] = None,
 ) -> RouteResult:
-    """Route all multi-pad nets in a KiCad 8 `.kicad_pcb` using a 2-layer grid A* router."""
+    """Route all multi-pad nets in a KiCad 8 `.kicad_pcb` using a 2-layer grid A* router.
+
+    Applies net-class trace widths: power/GND nets route at `power_track_width_mm`
+    (with an extra clearance halo so adjacent traces stay DRC-clean) while signal
+    nets route at `track_width_mm`.
+    """
     src_path = Path(pcb_path)
     dst_path = Path(out_pcb_path) if out_pcb_path else src_path
+    fr_avail = find_freerouting() is not None
     (
         (min_x, min_y, max_x, max_y),
         pads,
@@ -271,6 +308,7 @@ def route_pcb(
 
     # Grid occupancy: 0 = free, >0 = net_id, -1 = hard obstacle (NPTH / unassigned pad)
     occ: list[list[list[int]]] = [[[0] * nx for _ in range(ny)] for _ in range(2)]
+    trace_occ: list[list[list[int]]] = [[[0] * nx for _ in range(ny)] for _ in range(2)]
     via_blocked: list[list[int]] = [[0] * nx for _ in range(ny)]  # 0=free, >0=net_id, -1=blocked
 
     for pad in pads:
@@ -319,6 +357,11 @@ def route_pcb(
                 occ[lyr][iy][ix] = tag
             else:
                 occ[lyr][iy][ix] = -1
+            cur_t = trace_occ[lyr][iy][ix]
+            if cur_t == 0 or cur_t == tag:
+                trace_occ[lyr][iy][ix] = tag
+            else:
+                trace_occ[lyr][iy][ix] = -1
             cell = (lyr, ix, iy)
             if prev_cell is not None and prev_cell != cell:
                 _link_existing(nid, prev_cell, cell)
@@ -347,13 +390,22 @@ def route_pcb(
         if pad.net_id > 0:
             nets_to_pads.setdefault(pad.net_id, []).append(pad)
 
+    power_net_ids: set[int] = set()
+    explicit_power = {n.strip().upper() for n in (power_nets or set())}
+    for nid_, nname in net_names.items():
+        if nid_ > 0 and (nname.strip().upper() in explicit_power or is_power_net_name(nname)):
+            power_net_ids.add(nid_)
+
+    def _width_for_net(nid_: int) -> float:
+        return power_track_width_mm if nid_ in power_net_ids else track_width_mm
+
     # Sort nets: route shorter signal nets first, larger power/GND nets last
     routable_nets = sorted(
         [(nid, plist) for nid, plist in nets_to_pads.items() if len(plist) >= 2],
         key=lambda item: (len(item[1]), item[0]),
     )
 
-    segments: list[tuple[float, float, float, float, int, int]] = []  # (x1, y1, x2, y2, layer, net_id)
+    segments: list[tuple[float, float, float, float, int, int, float]] = []  # (x1, y1, x2, y2, layer, net_id, width)
     vias: list[tuple[float, float, int]] = []  # (x, y, net_id)
     seen_vias: set[tuple[float, float, int]] = set()
     via_cells: set[tuple[int, int]] = set()
@@ -400,13 +452,41 @@ def route_pcb(
                         cells.append((lyr, ix, iy))
         return cells
 
-    def _astar(start_pad: _PadTarget, end_pad: _PadTarget, nid: int) -> Optional[list[tuple[int, int, int]]]:
+    def _halo_offsets(width_mm: float) -> list[tuple[int, int]]:
+        """Grid cell offsets within Euclidean clearance radius (< width_mm + 0.20 mm)."""
+        min_center_dist = width_mm + 0.20
+        r = max(0, math.ceil(min_center_dist / grid_mm) - 1)
+        offsets: list[tuple[int, int]] = []
+        for ddy in range(-r, r + 1):
+            for ddx in range(-r, r + 1):
+                if ddx == 0 and ddy == 0:
+                    continue
+                if math.hypot(ddx, ddy) * grid_mm < min_center_dist - 1e-6:
+                    offsets.append((ddx, ddy))
+        return offsets
+
+    def _astar(
+        start_pad: _PadTarget,
+        end_pad: _PadTarget,
+        nid: int,
+        *,
+        clearance_offsets: list[tuple[int, int]] = (),  # type: ignore[assignment]
+    ) -> Optional[list[tuple[int, int, int]]]:
         start_cells = _pad_entry_cells(start_pad, nid)
         goal_cells = set(_pad_entry_cells(end_pad, nid))
         if not start_cells or not goal_cells:
             return None
 
         ex, ey = to_grid(end_pad.x_mm, end_pad.y_mm)
+
+        def _has_wide_clearance(lyr_: int, cx_: int, cy_: int) -> bool:
+            if not clearance_offsets or (lyr_, cx_, cy_) in goal_cells:
+                return True
+            for ddx, ddy in clearance_offsets:
+                ax, ay = cx_ + ddx, cy_ + ddy
+                if 0 <= ax < nx and 0 <= ay < ny and trace_occ[lyr_][ay][ax] not in {0, nid}:
+                    return False
+            return True
 
         pq: list[tuple[float, float, int, int, int]] = []
         g_cost: dict[tuple[int, int, int], float] = {}
@@ -442,7 +522,7 @@ def route_pcb(
                 nx_, ny_ = ix + dx, iy + dy
                 if not (0 <= nx_ < nx and 0 <= ny_ < ny):
                     continue
-                if not _can_enter(layer, nx_, ny_, nid):
+                if not _can_enter(layer, nx_, ny_, nid) or not _has_wide_clearance(layer, nx_, ny_):
                     continue
                 step = 1.0 if ((layer == 0 and dy == 0) or (layer == 1 and dx == 0)) else 1.3
                 # Slightly reward tapping into existing copper of the same net
@@ -502,22 +582,38 @@ def route_pcb(
             if _already_connected(pa, pb, nid):
                 connections_routed += 1
                 continue
-            path = _astar(pa, pb, nid)
+            desired_w = _width_for_net(nid)
+            halo_offsets = _halo_offsets(desired_w)
+            path = _astar(pa, pb, nid, clearance_offsets=halo_offsets)
+            seg_w = desired_w
+            if path is None and desired_w > track_width_mm:
+                # Neck down to signal width if a congested pin escape cannot fit wide power copper
+                seg_w = track_width_mm
+                halo_offsets = _halo_offsets(seg_w)
+                path = _astar(pa, pb, nid, clearance_offsets=halo_offsets)
             if path is None:
                 net_all_ok = False
                 continue
             connections_routed += 1
 
-            # Mark path cells as occupied by this net
+            # Mark path cells as occupied by this net (and record routed trace cells)
             for lyr, ix, iy in path:
                 if occ[lyr][iy][ix] == 0:
                     occ[lyr][iy][ix] = nid
+                if trace_occ[lyr][iy][ix] == 0:
+                    trace_occ[lyr][iy][ix] = nid
+                for dx_p, dy_p in halo_offsets:
+                    nx_p, ny_p = ix + dx_p, iy + dy_p
+                    if 0 <= nx_p < nx and 0 <= ny_p < ny and trace_occ[lyr][ny_p][nx_p] == 0:
+                        trace_occ[lyr][ny_p][nx_p] = nid
+                        if occ[lyr][ny_p][nx_p] == 0:
+                            occ[lyr][ny_p][nx_p] = nid
 
             # Connect exact start pad center to first grid point
             first_l, first_x, first_y = path[0]
             fx_mm, fy_mm = to_mm(first_x, first_y)
             if abs(pa.x_mm - fx_mm) > 1e-3 or abs(pa.y_mm - fy_mm) > 1e-3:
-                segments.append((round(pa.x_mm, 3), round(pa.y_mm, 3), fx_mm, fy_mm, first_l, nid))
+                segments.append((round(pa.x_mm, 3), round(pa.y_mm, 3), fx_mm, fy_mm, first_l, nid, seg_w))
 
             # Collapse collinear grid segments & record vias
             seg_start = path[0]
@@ -530,7 +626,7 @@ def route_pcb(
                     if seg_start != p_prev:
                         x1, y1 = to_mm(seg_start[1], seg_start[2])
                         x2, y2 = to_mm(p_prev[1], p_prev[2])
-                        segments.append((x1, y1, x2, y2, seg_start[0], nid))
+                        segments.append((x1, y1, x2, y2, seg_start[0], nid, seg_w))
                     vx, vy = to_mm(p_cur[1], p_cur[2])
                     vkey = (vx, vy, nid)
                     if vkey not in seen_vias:
@@ -554,25 +650,29 @@ def route_pcb(
                     if prev_dir is not None and d != prev_dir:
                         x1, y1 = to_mm(seg_start[1], seg_start[2])
                         x2, y2 = to_mm(p_prev[1], p_prev[2])
-                        segments.append((x1, y1, x2, y2, seg_start[0], nid))
+                        segments.append((x1, y1, x2, y2, seg_start[0], nid, seg_w))
                         seg_start = p_prev
                     prev_dir = d
 
             if seg_start != path[-1]:
                 x1, y1 = to_mm(seg_start[1], seg_start[2])
                 x2, y2 = to_mm(path[-1][1], path[-1][2])
-                segments.append((x1, y1, x2, y2, seg_start[0], nid))
+                segments.append((x1, y1, x2, y2, seg_start[0], nid, seg_w))
 
             # Connect last grid point to exact end pad center
             last_l, last_x, last_y = path[-1]
             lx_mm, ly_mm = to_mm(last_x, last_y)
             if abs(pb.x_mm - lx_mm) > 1e-3 or abs(pb.y_mm - ly_mm) > 1e-3:
-                segments.append((lx_mm, ly_mm, round(pb.x_mm, 3), round(pb.y_mm, 3), last_l, nid))
+                segments.append((lx_mm, ly_mm, round(pb.x_mm, 3), round(pb.y_mm, 3), last_l, nid, seg_w))
 
         if net_all_ok:
             nets_routed += 1
         else:
             unrouted_nets.append(net_names.get(nid, f"net_{nid}"))
+
+    power_nets_routed = sum(
+        1 for nid, _ in routable_nets if nid in power_net_ids and net_names.get(nid, f"net_{nid}") not in unrouted_nets
+    )
 
     if not segments and not vias:
         if dst_path != src_path:
@@ -587,6 +687,10 @@ def route_pcb(
             segments_added=0,
             vias_added=0,
             unrouted_nets=unrouted_nets,
+            power_nets_routed=power_nets_routed,
+            signal_track_width_mm=track_width_mm,
+            power_track_width_mm=power_track_width_mm,
+            freerouting_available=fr_avail,
         )
 
     # Append routed segments and vias before the final closing ')' of the .kicad_pcb file
@@ -598,12 +702,12 @@ def route_pcb(
     seg_offset = len(existing_segments)
     via_offset = len(existing_vias)
     route_lines: list[str] = []
-    for idx, (x1, y1, x2, y2, lyr, nid) in enumerate(segments):
+    for idx, (x1, y1, x2, y2, lyr, nid, seg_width) in enumerate(segments):
         layer_name = "F.Cu" if lyr == 0 else "B.Cu"
         seg_uuid = _stable_uuid(f"seg:{seg_offset + idx}:{x1}:{y1}:{x2}:{y2}:{layer_name}:{nid}")
         route_lines.append(
             f'  (segment (start {x1:.3f} {y1:.3f}) (end {x2:.3f} {y2:.3f}) '
-            f'(width {track_width_mm:.3f}) (layer "{layer_name}") (net {nid}) (uuid "{seg_uuid}"))'
+            f'(width {seg_width:.3f}) (layer "{layer_name}") (net {nid}) (uuid "{seg_uuid}"))'
         )
     for idx, (vx, vy, nid) in enumerate(vias):
         via_uuid = _stable_uuid(f"via:{via_offset + idx}:{vx}:{vy}:{nid}")
@@ -626,29 +730,39 @@ def route_pcb(
         segments_added=len(segments),
         vias_added=len(vias),
         unrouted_nets=unrouted_nets,
+        power_nets_routed=power_nets_routed,
+        signal_track_width_mm=track_width_mm,
+        power_track_width_mm=power_track_width_mm,
+        freerouting_available=fr_avail,
     )
 
 
 def route_with_freerouting(
     pcb_path: str | Path,
     *,
+    out_pcb_path: Optional[str | Path] = None,
     dsn_path: Optional[str | Path] = None,
     ses_path: Optional[str | Path] = None,
     fallback_to_astar: bool = True,
+    track_width_mm: float = 0.25,
+    power_track_width_mm: float = 0.40,
 ) -> RouteResult:
-    """Invoke external Freerouting CLI when installed, or fall back to built-in 2-layer A*."""
-    fr_bin = shutil.which("freerouting")
-    if fr_bin and dsn_path and Path(dsn_path).exists():
-        ses = Path(ses_path) if ses_path else Path(dsn_path).with_suffix(".ses")
+    """Invoke external Freerouting CLI/JAR when installed, or fall back to built-in A*."""
+    src_pcb = Path(pcb_path)
+    dst_pcb = Path(out_pcb_path) if out_pcb_path else src_pcb
+    fr_cmd = find_freerouting()
+    resolved_dsn = Path(dsn_path) if dsn_path else src_pcb.with_suffix(".dsn")
+    if fr_cmd and resolved_dsn.exists():
+        ses = Path(ses_path) if ses_path else resolved_dsn.with_suffix(".ses")
         proc = subprocess.run(
-            [fr_bin, "-de", str(dsn_path), "-do", str(ses)],
+            [*fr_cmd, "-de", str(resolved_dsn), "-do", str(ses)],
             capture_output=True,
             text=True,
             check=False,
         )
         if proc.returncode == 0 and ses.exists():
             return RouteResult(
-                pcb_path=str(pcb_path),
+                pcb_path=str(dst_pcb),
                 engine="freerouting",
                 nets_total=0,
                 nets_routed=0,
@@ -656,8 +770,16 @@ def route_with_freerouting(
                 connections_routed=0,
                 segments_added=0,
                 vias_added=0,
+                signal_track_width_mm=track_width_mm,
+                power_track_width_mm=power_track_width_mm,
+                freerouting_available=True,
             )
 
     if fallback_to_astar:
-        return route_pcb(pcb_path)
-    raise RuntimeError("Freerouting CLI is not installed on PATH.")
+        return route_pcb(
+            src_pcb,
+            out_pcb_path=out_pcb_path,
+            track_width_mm=track_width_mm,
+            power_track_width_mm=power_track_width_mm,
+        )
+    raise RuntimeError("Freerouting CLI/JAR is not installed (set FREEROUTING_JAR or install `freerouting`).")

@@ -87,6 +87,7 @@ def _build_system_prompt() -> str:
         "- `b.add_decoupling(ic_ref, power_net, gnd_net='GND', *, value='100nF', ref=None, lcsc_part='C14663')`\n"
         "- `b.connect(net_name, (ref, pin_name_or_number), ..., is_power=False, voltage_v=None, description_simple='')`\n"
         "- `b.explain(topic, choice, why_simple, tradeoffs='', datasheet_ref=None)`\n"
+        "- `b.add_copper_pour(net_name='GND', layer='B.Cu')`, `b.add_mounting_holes(hole_diameter_mm=3.2)`, `b.add_silkscreen_label(text)`, `b.set_4layer_stackup()`\n"
         f"- Verified sub-circuit blocks (all take `b` as first arg): {block_names}\n"
         "- `ir = b.build()`\n\n"
         "Hard rules:\n"

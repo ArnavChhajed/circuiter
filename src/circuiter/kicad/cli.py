@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -149,23 +150,93 @@ def export_netlist(sch_path: str | Path, out_path: str | Path) -> Path:
     return out
 
 
-def export_gerbers(pcb_path: str | Path, out_dir: str | Path) -> Path:
-    """Export standard 2-layer Gerber files via `kicad-cli pcb export gerbers`."""
+def detect_pcb_layer_count(pcb_path: str | Path) -> int:
+    """Return 4 if the KiCad PCB declares inner copper layers (In1.Cu/In2.Cu), else 2."""
+    text = Path(pcb_path).read_text(encoding="utf-8", errors="ignore")
+    if '"In1.Cu"' in text and '"In2.Cu"' in text:
+        return 4
+    return 2
+
+
+def fill_pcb_zones(pcb_path: str | Path) -> bool:
+    """Fill KiCad copper pour zones using KiCad's pcbnew ZONE_FILLER before Gerber export.
+
+    Returns True if zones were filled and saved, False if the board has no zones or pcbnew
+    is unavailable on this host.
+    """
+    src = Path(pcb_path)
+    text = src.read_text(encoding="utf-8", errors="ignore")
+    if "(zone" not in text:
+        return False
+
+    try:
+        import pcbnew  # type: ignore[import-not-found]
+
+        board = pcbnew.LoadBoard(str(src))
+        pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+        pcbnew.SaveBoard(str(src), board)
+        return True
+    except Exception:
+        pass
+
+    candidate_pythons = [
+        "/usr/bin/python3",
+        "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
+    ]
+    script = (
+        "import sys, pcbnew; "
+        "b = pcbnew.LoadBoard(sys.argv[1]); "
+        "pcbnew.ZONE_FILLER(b).Fill(b.Zones()); "
+        "pcbnew.SaveBoard(sys.argv[1], b)"
+    )
+    for py_bin in candidate_pythons:
+        if not Path(py_bin).is_file():
+            continue
+        proc = subprocess.run(
+            [py_bin, "-c", script, str(src)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            return True
+    return False
+
+
+def export_gerbers(
+    pcb_path: str | Path,
+    out_dir: str | Path,
+    *,
+    layers: int | None = None,
+) -> Path:
+    """Export JLCPCB-ready 2-layer or 4-layer Gerber files via `kicad-cli pcb export gerbers`."""
     binary = _require_kicad_cli()
+    src = Path(pcb_path)
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        binary,
-        "pcb",
-        "export",
-        "gerbers",
-        "--layers",
-        "F.Cu,B.Cu,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts",
-        "-o",
-        str(target) + "/",
-        str(pcb_path),
-    ]
-    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"kicad-cli gerber export failed: {proc.stderr or proc.stdout}")
+    layer_count = layers if layers in {2, 4} else detect_pcb_layer_count(src)
+    gerber_layers = (
+        "F.Cu,In1.Cu,In2.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"
+        if layer_count == 4
+        else "F.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"
+    )
+    # Fill copper pour zones on a temporary copy so export_gerbers never mutates the caller's source PCB
+    with tempfile.TemporaryDirectory(prefix="circuiter_gerber_") as tmp:
+        plot_pcb = Path(tmp) / src.name
+        shutil.copy2(src, plot_pcb)
+        fill_pcb_zones(plot_pcb)
+        cmd = [
+            binary,
+            "pcb",
+            "export",
+            "gerbers",
+            "--layers",
+            gerber_layers,
+            "-o",
+            str(target) + "/",
+            str(plot_pcb),
+        ]
+        proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"kicad-cli gerber export failed: {proc.stderr or proc.stdout}")
     return target

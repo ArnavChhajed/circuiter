@@ -338,6 +338,29 @@ def _generate_pcb(ir: CircuitIR) -> str:
         for ep in net.endpoints:
             pin_to_net[(ep.ref, ep.pin)] = net.name
 
+    layer_lines = ['    (0 "F.Cu" signal)']
+    if ir.board.layers == 4:
+        layer_lines.extend(
+            [
+                '    (1 "In1.Cu" power)',
+                '    (2 "In2.Cu" power)',
+            ]
+        )
+    layer_lines.extend(
+        [
+            '    (31 "B.Cu" signal)',
+            '    (36 "B.SilkS" user "B.Silkscreen")',
+            '    (37 "F.SilkS" user "F.Silkscreen")',
+            '    (38 "B.Mask" user)',
+            '    (39 "F.Mask" user)',
+            '    (44 "Edge.Cuts" user)',
+            '    (46 "B.CrtYd" user "B.Courtyard")',
+            '    (47 "F.CrtYd" user "F.Courtyard")',
+            '    (48 "B.Fab" user)',
+            '    (49 "F.Fab" user)',
+        ]
+    )
+
     lines = [
         '(kicad_pcb',
         '  (version 20240108)',
@@ -349,17 +372,7 @@ def _generate_pcb(ir: CircuitIR) -> str:
         '  )',
         '  (paper "A4")',
         '  (layers',
-        '    (0 "F.Cu" signal)',
-        '    (31 "B.Cu" signal)',
-        '    (36 "B.SilkS" user "B.Silkscreen")',
-        '    (37 "F.SilkS" user "F.Silkscreen")',
-        '    (38 "B.Mask" user)',
-        '    (39 "F.Mask" user)',
-        '    (44 "Edge.Cuts" user)',
-        '    (46 "B.CrtYd" user "B.Courtyard")',
-        '    (47 "F.CrtYd" user "F.Courtyard")',
-        '    (48 "B.Fab" user)',
-        '    (49 "F.Fab" user)',
+        *layer_lines,
         '  )',
         '  (setup',
         '    (pad_to_mask_clearance 0)',
@@ -459,6 +472,80 @@ def _generate_pcb(ir: CircuitIR) -> str:
                 f'(net {net_id} {quote_str(net_name)}) (uuid "{pad_uuid}"))'
             )
         lines.append("  )")
+
+    # Corner / mechanical mounting holes
+    for mh_idx, mh in enumerate(ir.board.mounting_holes, start=1):
+        mh_x = origin_x + mh.x_mm
+        mh_y = origin_y + mh.y_mm
+        mh_ref = f"H{mh_idx}"
+        mh_uuid = _stable_uuid(f"{ir.project_name}:mh:{mh_idx}:{mh.x_mm}:{mh.y_mm}")
+        pad_uuid = _stable_uuid(f"{ir.project_name}:mh:pad:{mh_idx}")
+        pad_type = "thru_hole" if mh.plated else "np_thru_hole"
+        pad_size = mh.pad_mm if mh.plated else mh.drill_mm
+        crtyd_r = round(mh.pad_mm / 2.0 + 0.25, 2)
+        lines.extend(
+            [
+                f'  (footprint {quote_str(f"MountingHole:MountingHole_{mh.drill_mm:.1f}mm")}',
+                '    (layer "F.Cu")',
+                f'    (uuid "{mh_uuid}")',
+                f'    (at {mh_x:.2f} {mh_y:.2f} 0.0)',
+                f'    (property "Reference" {quote_str(mh_ref)} (at 0 {-crtyd_r - 1.0:.2f} 0) (layer "F.SilkS") (hide yes) (uuid "{_stable_uuid(mh_ref + ":ref")}") (effects (font (size 0.8 0.8) (thickness 0.15))))',
+                f'    (property "Value" "MountingHole" (at 0 {crtyd_r + 1.0:.2f} 0) (layer "F.Fab") (hide yes) (uuid "{_stable_uuid(mh_ref + ":val")}") (effects (font (size 0.8 0.8) (thickness 0.15))))',
+                f'    (fp_circle (center 0 0) (end {crtyd_r:.2f} 0) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd") (uuid "{_stable_uuid(mh_ref + ":crtyd")}"))',
+                f'    (pad "" {pad_type} circle (at 0 0) (size {pad_size:.3f} {pad_size:.3f}) (drill {mh.drill_mm:.3f}) (layers "*.Cu" "*.Mask") (uuid "{pad_uuid}"))',
+                "  )",
+            ]
+        )
+
+    # Board-level silkscreen text labels
+    for lbl_idx, lbl in enumerate(ir.board.silkscreen_labels, start=1):
+        lx = origin_x + lbl.x_mm
+        ly = origin_y + lbl.y_mm
+        lbl_uuid = _stable_uuid(f"{ir.project_name}:silk:{lbl_idx}:{lbl.text}")
+        thickness = round(max(0.15, lbl.size_mm * 0.15), 2)
+        justify = " (justify mirror)" if lbl.layer == "B.SilkS" else ""
+        lines.append(
+            f'  (gr_text {quote_str(lbl.text)} (at {lx:.2f} {ly:.2f} 0) (layer {quote_str(lbl.layer)}) '
+            f'(uuid "{lbl_uuid}") (effects (font (size {lbl.size_mm:.2f} {lbl.size_mm:.2f}) '
+            f'(thickness {thickness:.2f})){justify}))'
+        )
+
+    # Copper pour zones (e.g. GND / 3V3 planes)
+    for pour_idx, pour in enumerate(ir.board.copper_pours, start=1):
+        if pour.net_name not in net_ids:
+            continue
+        if pour.layer in {"In1.Cu", "In2.Cu"} and ir.board.layers < 4:
+            continue
+        z_net_id = net_ids[pour.net_name]
+        z_uuid = _stable_uuid(f"{ir.project_name}:zone:{pour_idx}:{pour.layer}:{pour.net_name}")
+        inset = pour.edge_inset_mm
+        x0 = origin_x + inset
+        y0 = origin_y + inset
+        x1 = origin_x + board_w - inset
+        y1 = origin_y + board_h - inset
+        if x1 <= x0 or y1 <= y0:
+            continue
+        lines.extend(
+            [
+                "  (zone",
+                f"    (net {z_net_id})",
+                f"    (net_name {quote_str(pour.net_name)})",
+                f"    (layer {quote_str(pour.layer)})",
+                f'    (uuid "{z_uuid}")',
+                '    (hatch edge 0.5)',
+                f"    (priority {pour.priority})",
+                f"    (connect_pads (clearance {pour.clearance_mm:.2f}))",
+                "    (min_thickness 0.25)",
+                "    (filled_areas_thickness no)",
+                f"    (fill yes (thermal_gap {pour.thermal_gap_mm:.2f}) (thermal_bridge_width {pour.thermal_bridge_mm:.2f}))",
+                "    (polygon",
+                "      (pts",
+                f"        (xy {x0:.2f} {y0:.2f}) (xy {x1:.2f} {y0:.2f}) (xy {x1:.2f} {y1:.2f}) (xy {x0:.2f} {y1:.2f})",
+                "      )",
+                "    )",
+                "  )",
+            ]
+        )
 
     lines.append(")")
     lines.append("")

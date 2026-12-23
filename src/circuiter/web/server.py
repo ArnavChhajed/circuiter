@@ -243,6 +243,11 @@ def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
     return {
         "board_width_mm": round(width_mm, 3),
         "board_height_mm": round(height_mm, 3),
+        "layers": ir.board.layers,
+        "fab_profile": ir.board.fab_profile,
+        "copper_pours": [p.model_dump() for p in ir.board.copper_pours],
+        "mounting_holes": [h.model_dump() for h in ir.board.mounting_holes],
+        "silkscreen_labels": [s.model_dump() for s in ir.board.silkscreen_labels],
         "components": components_out,
         "segments": segments_out,
         "vias": vias_out,
