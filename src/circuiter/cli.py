@@ -86,6 +86,9 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
     p_serve.add_argument("--workspace", type=Path, default=None, help="Optional directory for saved web boards")
 
+    p_mcp = sub.add_parser("mcp", help="Run the Circuiter JSON-RPC 2.0 MCP server over stdio.")
+    p_mcp.add_argument("--workspace", type=Path, default=None, help="Optional directory for saved MCP boards")
+
     args = parser.parse_args(argv)
 
     if args.command == "parse":
@@ -252,6 +255,11 @@ def main(argv: list[str] | None = None) -> int:
         app = create_app(workspace_dir=args.workspace)
         uvicorn.run(app, host=args.host, port=args.port)
         return 0
+
+    if args.command == "mcp":
+        from circuiter.mcp import run_stdio_server
+
+        return run_stdio_server(workspace_dir=args.workspace)
 
     return 1
 

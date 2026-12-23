@@ -662,4 +662,15 @@ def create_app(
             ]
         }
 
+    from circuiter.mcp.server import CircuiterMCPServer
+
+    mcp_server = CircuiterMCPServer(workspace_dir=ws_root)
+
+    @app.post("/mcp")
+    def mcp_rpc(payload: dict[str, Any]) -> Any:
+        resp = mcp_server.handle_jsonrpc(payload)
+        if resp is None:
+            return {"status": "accepted"}
+        return resp
+
     return app

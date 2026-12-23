@@ -96,8 +96,11 @@ circuiter check out/my_board/*.circuiter.json
 # Run the 20-task hardware benchmark (and optionally log verified traces for SFT)
 circuiter benchmark --provider demo --log-traces out/verified_traces.jsonl
 
-# Launch the Circuiter Studio web app (http://127.0.0.1:8000)
+# Launch the Circuiter Studio web app (http://127.0.0.1:8000, includes HTTP POST /mcp)
 circuiter serve --port 8000
+
+# Run the Circuiter JSON-RPC 2.0 MCP server over stdio (for Claude Desktop / Cursor / Windsurf)
+circuiter mcp
 ```
 
 ---
@@ -110,4 +113,4 @@ circuiter serve --port 8000
 - [x] **Day 4:** Rule-based PCB placement, 2-layer A* / Freerouting copper autorouter, and JLCPCB Gerber/drill/ZIP/BOM/CPL manufacturing export
 - [x] **Day 5:** Datasheet spec checker, opt-in verified trace logger + SFT exporter, and 20-task benchmark suite
 - [x] **Day 6:** Web app (`circuiter serve` — FastAPI backend + interactive browser 2-layer PCB/schematic studio, plain-English "Why" panel, live JLCPCB BOM & part search, PR-style Hardware Diff, and one-click KiCad/Gerber downloads)
-- [ ] **Day 7:** MCP server endpoint + end-to-end validation across reference boards
+- [x] **Day 7:** JSON-RPC 2.0 MCP server (`circuiter mcp` stdio + FastAPI `POST /mcp` exposing `design_board`, `edit_board`, `route_board`, `review_board`, `run_drc`, `search_parts`, `import_kicad`, `export_board`) + 5-board end-to-end validation suite

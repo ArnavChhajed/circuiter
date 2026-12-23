@@ -356,6 +356,7 @@ def route_pcb(
     segments: list[tuple[float, float, float, float, int, int]] = []  # (x1, y1, x2, y2, layer, net_id)
     vias: list[tuple[float, float, int]] = []  # (x, y, net_id)
     seen_vias: set[tuple[float, float, int]] = set()
+    via_cells: set[tuple[int, int]] = set()
 
     def _can_enter(layer: int, ix: int, iy: int, nid: int) -> bool:
         val = occ[layer][iy][ix]
@@ -367,6 +368,13 @@ def route_pcb(
         vb = via_blocked[iy][ix]
         if vb not in {0, nid}:
             return False
+        # Prevent hole_near_hole DRC errors: no new via within 1 grid cell (0.5 mm) of any other via
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                if (ix + dx, iy + dy) in via_cells:
+                    return False
         # Ensure 1-cell clearance around via from other nets on both layers
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
@@ -529,6 +537,7 @@ def route_pcb(
                         seen_vias.add(vkey)
                         vias.append(vkey)
                         via_blocked[p_cur[2]][p_cur[1]] = nid
+                        via_cells.add((p_cur[1], p_cur[2]))
                         # Reserve a 1-cell clearance halo on both copper layers around the via
                         # so future traces on other nets stay >= 1.0 mm away (>> 0.20 mm DRC).
                         for dy_v in (-1, 0, 1):
