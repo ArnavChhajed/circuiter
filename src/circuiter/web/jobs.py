@@ -69,10 +69,16 @@ class JobManager:
                 _report_progress(5, "starting", "Starting worker...")
                 result = fn(_report_progress)
                 res_bid = str(result.get("board_id")) if isinstance(result, dict) and result.get("board_id") else board_id
-                self.db.append_job_event(
+                self.db.finish_job_atomically(
                     job_id,
-                    "completed",
-                    {
+                    status="completed",
+                    progress_pct=100,
+                    stage="completed",
+                    message="Completed",
+                    board_id=res_bid,
+                    result=result,
+                    event_type="completed",
+                    event_payload={
                         "job_id": job_id,
                         "status": "completed",
                         "progress_pct": 100,
@@ -81,33 +87,21 @@ class JobManager:
                         "result": result,
                     },
                 )
-                self.db.update_job(
-                    job_id,
-                    status="completed",
-                    progress_pct=100,
-                    stage="completed",
-                    message="Completed",
-                    board_id=res_bid,
-                    result=result,
-                )
             except Exception as exc:
                 err_msg = getattr(exc, "detail", None) or str(exc) or exc.__class__.__name__
-                self.db.append_job_event(
-                    job_id,
-                    "failed",
-                    {
-                        "job_id": job_id,
-                        "status": "failed",
-                        "stage": "failed",
-                        "error": str(err_msg),
-                    },
-                )
-                self.db.update_job(
+                self.db.finish_job_atomically(
                     job_id,
                     status="failed",
                     stage="failed",
                     message=str(err_msg),
                     error=str(err_msg),
+                    event_type="failed",
+                    event_payload={
+                        "job_id": job_id,
+                        "status": "failed",
+                        "stage": "failed",
+                        "error": str(err_msg),
+                    },
                 )
             finally:
                 self._notify(job_id)

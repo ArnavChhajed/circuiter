@@ -455,6 +455,53 @@ class DatabaseStore:
             )
         return len(rows)
 
+    def finish_job_atomically(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        progress_pct: Optional[int] = None,
+        stage: str,
+        message: str,
+        event_type: str,
+        event_payload: dict[str, Any],
+        board_id: Optional[str] = None,
+        result: Optional[dict[str, Any]] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        """Commit the terminal job_event and jobs.status update in a single transaction."""
+        now = _utc_now()
+        p = "%s" if self._is_postgres else "?"
+        sets = ["status = ?", "stage = ?", "message = ?", "updated_at = ?"]
+        params: list[Any] = [status, stage, message, now]
+        if progress_pct is not None:
+            sets.append("progress_pct = ?")
+            params.append(progress_pct)
+        if board_id is not None:
+            sets.append("board_id = ?")
+            params.append(board_id)
+        if result is not None:
+            sets.append("result_json = ?")
+            params.append(json.dumps(result))
+        if error is not None:
+            sets.append("error = ?")
+            params.append(error)
+        params.append(job_id)
+        upd_sql = f"UPDATE jobs SET {', '.join(sets)} WHERE job_id = ?"
+        ins_sql = "INSERT INTO job_events (job_id, event_type, payload_json, created_at) VALUES (?, ?, ?, ?)"
+        if self._is_postgres:
+            upd_sql = upd_sql.replace("?", p)
+            ins_sql = ins_sql.replace("?", p)
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(ins_sql, (job_id, event_type, json.dumps(event_payload), now))
+                cur.execute(upd_sql, tuple(params))
+                conn.commit()
+            finally:
+                conn.close()
+
     # ── Async Background Jobs & SSE Events ──────────────────────────────────
 
     def create_job(
