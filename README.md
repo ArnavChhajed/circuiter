@@ -103,21 +103,4 @@ circuiter serve --port 8000
 circuiter mcp
 ```
 
----
 
-## 7-Day Roadmap
-
-- [x] **Day 1:** Private repo, Circuit IR, Python Builder API, Hardware Diff, KiCad 8 generator/parser, `kicad-cli` ERC/DRC integration
-- [x] **Day 2:** Free JLCPCB/LCSC sourcing engine (`jlcsearch.tscircuit.com`), EasyEDA real pad footprint converter + disk cache, and datasheet-verified pinout library
-- [x] **Day 3:** Provider-agnostic LLM agent loop (OpenAI/Anthropic/Gemini + keyless demo mode), AST sandbox, `kicad-cli` ERC/DRC auto-fix loop, plain-English `EXPLANATION.md`, and edit-with-diff CLI
-- [x] **Day 4:** Rule-based PCB placement, 2-layer A* / Freerouting copper autorouter, and JLCPCB Gerber/drill/ZIP/BOM/CPL manufacturing export
-- [x] **Day 5:** Datasheet spec checker, opt-in verified trace logger + SFT exporter, and 20-task benchmark suite
-- [x] **Day 6:** Web app (`circuiter serve` — FastAPI backend + interactive browser 2-layer PCB/schematic studio, plain-English "Why" panel, live JLCPCB BOM & part search, PR-style Hardware Diff, and one-click KiCad/Gerber downloads)
-- [x] **Day 7:** JSON-RPC 2.0 MCP server (`circuiter mcp` stdio + FastAPI `POST /mcp` exposing `design_board`, `edit_board`, `route_board`, `review_board`, `run_drc`, `search_parts`, `import_kicad`, `export_board`) + 5-board end-to-end validation suite
-- [x] **Day 8:** Expanded 40+ verified JLCPCB/LCSC part library, 10 reusable verified sub-circuit blocks (`src/circuiter/builder/blocks.py`), and deterministic Datasheet RAG retriever (`circuiter search-datasheets`, `/api/datasheets/search`, MCP `search_datasheets`, and automatic LLM prompt context injection)
-- [x] **Day 9:** Production PCB stackups & routing (`GND`/`3V3` copper pour zones, net-class trace widths `0.40 mm` power vs `0.25 mm` signal, corner M3 mounting holes + keepouts, board silkscreen labels, 4-layer `In1.Cu`/`In2.Cu` stackup + Gerber export, and Freerouting CLI/JAR integration)
-- [x] **Day 10:** Full interactive Circuiter Studio & 3D preview (KiCad `.zip` project upload with path-traversal guards, drag-to-reposition footprints + automatic re-route, staged Hardware Diff Accept/Reject preview, non-destructive board version history & restore, isometric 3D Top/Bottom preview, and real KiCad 8 `.glb` 3D model export)
-- [x] **Day 11:** User accounts & API keys (`--require-auth`, `POST /api/auth/*`, hosted `/mcp` Bearer/`X-API-Key` auth), SQLite/PostgreSQL persistence (`--db-url` / `DATABASE_URL`), per-user workspace isolation, and async background job queue with live SSE progress streaming (`POST /api/jobs/*`, `GET /api/jobs/{id}/events`)
-- [x] **Day 12:** Verified training-data pipeline & LoRA fine-tuning harness (synthetic design/edit pair generator, permissive open-source KiCad repo miner for MIT/Apache/BSD/CERN-OHL filtered by `0 ERC / 0 DRC / 0 datasheet errors`, reproducible QLoRA/LoRA config & `scripts/train_lora.py` for 14B–20B models, and expanded 50-task hardware eval benchmark via `circuiter benchmark --suite 50`)
-- [x] **Day 13:** JLCPCB fab/PCBA cost estimator (`circuiter estimate-cost`, `GET /api/boards/{id}/cost`), pre-fab manufacturing sign-off checklist (`circuiter prefab-check`, `GET /api/boards/{id}/prefab-check`), production `Dockerfile` (Python + KiCad 8 + headless JRE for Freerouting) + `docker-compose.yml`, GitHub Actions CI (`.github/workflows/ci.yml`), and security hardening (HTTP security headers + hardened AST sandbox)
-- [x] **Day 14:** Product landing page (`GET /`) + interactive demo prompt launch into Studio (`GET /studio?prompt=...`), cloud deployment configs (`fly.toml`, `render.yaml`, `railway.json`, `docs/DEPLOYMENT.md`), 10-board end-to-end Beta QA suite against real KiCad 8 (`0 ERC / 0 DRC / ready_to_order=True`), and full codebase audit & bugfix sweep
