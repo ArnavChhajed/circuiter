@@ -366,6 +366,7 @@ def parse_kicad_project(
     pcb_path: str | Path | None = None,
     *,
     use_kicad_cli: bool = True,
+    root_dir: str | Path | None = None,
 ) -> CircuitIR:
     """Parse a KiCad 8 schematic (including hierarchical child sheets) and optional PCB into CircuitIR."""
     sch_file = Path(sch_path)
@@ -373,7 +374,8 @@ def parse_kicad_project(
         raise FileNotFoundError(f"Schematic file not found: {sch_file}")
 
     pcb_file = Path(pcb_path) if pcb_path else sch_file.with_suffix(".kicad_pcb")
-    sheet_trees = _collect_schematic_trees(sch_file)
+    boundary = Path(root_dir) if root_dir is not None else None
+    sheet_trees = _collect_schematic_trees(sch_file, root_dir=boundary)
     sch_tree = sheet_trees[0][1]
 
     lib_pins: dict[str, list[PinSpec]] = {}
