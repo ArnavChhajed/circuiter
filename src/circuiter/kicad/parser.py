@@ -162,6 +162,124 @@ def _parse_pcb_metadata(
     return board, placements, fallback_nets
 
 
+def _parse_lib_symbol_pin_coords(sch_tree: list[Any]) -> dict[str, dict[str, tuple[float, float]]]:
+    """Extract local (px, py) coordinates for each pin of each embedded lib_symbol."""
+    coords: dict[str, dict[str, tuple[float, float]]] = {}
+    lib_block = find_child(sch_tree, "lib_symbols")
+    if not lib_block:
+        return coords
+
+    for sym in find_children(lib_block, "symbol"):
+        if len(sym) < 2:
+            continue
+        lib_id = str(sym[1])
+        pin_map: dict[str, tuple[float, float]] = {}
+
+        def _collect(container: list[Any]) -> None:
+            for pin_node in find_children(container, "pin"):
+                at_node = find_child(pin_node, "at")
+                num_node = find_child(pin_node, "number")
+                if at_node and num_node and len(at_node) >= 3 and len(num_node) >= 2:
+                    pin_map[str(num_node[1])] = (float(at_node[1]), float(at_node[2]))
+            for sub in find_children(container, "symbol"):
+                _collect(sub)
+
+        _collect(sym)
+        coords[lib_id] = pin_map
+
+    return coords
+
+
+def _parse_schematic_nets(sheet_trees: list[tuple[Path, list[Any]]]) -> list[NetSpec]:
+    """Pure-Python fallback to reconstruct nets from schematic wires and labels."""
+    import math
+
+    def _pt(x: float, y: float) -> tuple[int, int]:
+        # Quantize to 0.01mm grid to avoid floating-point mismatch
+        return (round(x * 100), round(y * 100))
+
+    lib_pin_coords: dict[str, dict[str, tuple[float, float]]] = {}
+    for _, tree in sheet_trees:
+        lib_pin_coords.update(_parse_lib_symbol_pin_coords(tree))
+
+    net_endpoints: dict[str, list[NetEndpoint]] = {}
+    seen_ep: dict[str, set[tuple[str, str]]] = {}
+
+    for _, tree in sheet_trees:
+        # 1. Build undirected graph of wire segment endpoints on this sheet
+        adj: dict[tuple[int, int], set[tuple[int, int]]] = {}
+        for wire in find_children(tree, "wire"):
+            pts = find_child(wire, "pts")
+            if not pts:
+                continue
+            xy_nodes = find_children(pts, "xy")
+            coords = [_pt(float(n[1]), float(n[2])) for n in xy_nodes if len(n) >= 3]
+            for a, b in zip(coords, coords[1:]):
+                adj.setdefault(a, set()).add(b)
+                adj.setdefault(b, set()).add(a)
+
+        # 2. Map label coordinates -> net names
+        label_at: dict[tuple[int, int], str] = {}
+        for tag in ("label", "global_label", "hierarchical_label"):
+            for lbl in find_children(tree, tag):
+                if len(lbl) < 2:
+                    continue
+                at_node = find_child(lbl, "at")
+                if at_node and len(at_node) >= 3:
+                    label_at[_pt(float(at_node[1]), float(at_node[2]))] = str(lbl[1])
+
+        # 3. Propagate label names across connected wire points via BFS
+        point_to_net: dict[tuple[int, int], str] = {}
+        for start_pt, net_name in label_at.items():
+            stack = [start_pt]
+            while stack:
+                cur = stack.pop()
+                if cur in point_to_net:
+                    continue
+                point_to_net[cur] = net_name
+                for nxt in adj.get(cur, ()):
+                    if nxt not in point_to_net:
+                        stack.append(nxt)
+
+        # 4. Match every symbol pin's sheet coordinate to point_to_net
+        for sym in find_children(tree, "symbol"):
+            lib_id_node = find_child(sym, "lib_id")
+            at_node = find_child(sym, "at")
+            if not lib_id_node or not at_node or len(lib_id_node) < 2 or len(at_node) < 3:
+                continue
+            props = _prop_map(sym)
+            ref = props.get("Reference", "")
+            if not ref or ref.startswith("#"):
+                continue
+            lib_id = str(lib_id_node[1])
+            sx, sy = float(at_node[1]), float(at_node[2])
+            rot_deg = float(at_node[3]) if len(at_node) >= 4 else 0.0
+            rad = math.radians(rot_deg)
+            cos_r, sin_r = math.cos(rad), math.sin(rad)
+
+            for pin_num, (px, py) in lib_pin_coords.get(lib_id, {}).items():
+                rx = px * cos_r - py * sin_r
+                ry = px * sin_r + py * cos_r
+                sheet_pt = _pt(sx + rx, sy - ry)
+                net_name = point_to_net.get(sheet_pt)
+                if net_name:
+                    ep_key = (ref, pin_num)
+                    if ep_key not in seen_ep.setdefault(net_name, set()):
+                        seen_ep[net_name].add(ep_key)
+                        net_endpoints.setdefault(net_name, []).append(
+                            NetEndpoint(ref=ref, pin=pin_num)
+                        )
+
+    return [
+        NetSpec(
+            name=name,
+            endpoints=eps,
+            is_power=name.upper() in {"GND", "3V3", "+3V3", "5V", "+5V", "VBUS", "VCC", "VDD"},
+        )
+        for name, eps in sorted(net_endpoints.items())
+    ]
+
+
 def _collect_schematic_trees(root_sch: Path) -> list[tuple[Path, list[Any]]]:
     """Recursively load a root KiCad schematic and any referenced hierarchical child sheets."""
     visited: set[Path] = set()
@@ -260,7 +378,7 @@ def parse_kicad_project(
                 )
             )
 
-    # Extract nets: prefer kicad-cli netlist export for true schematic connectivity
+    # Extract nets: prefer kicad-cli netlist export, fall back to PCB pads or schematic wires+labels
     nets: list[NetSpec] = []
     if use_kicad_cli and shutil.which("kicad-cli"):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -269,6 +387,8 @@ def parse_kicad_project(
             nets = _parse_kicad_netlist_file(net_file)
     if not nets and pcb_nets:
         nets = pcb_nets
+    if not nets:
+        nets = _parse_schematic_nets(sheet_trees)
 
     # Filter endpoints to components we parsed
     comp_map = {c.ref: c for c in components}
