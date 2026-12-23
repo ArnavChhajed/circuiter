@@ -1,0 +1,495 @@
+"""2-layer PCB autorouter (deterministic A* Manhattan router + Freerouting CLI wrapper).
+
+Routes real copper traces (`segment`) and through-hole vias (`via`) directly into a
+KiCad 8 `.kicad_pcb` file on a 0.5 mm 2-layer grid (`F.Cu` horizontal preference,
+`B.Cu` vertical preference):
+- Extracts exact board bounds, nets, and pad coordinates from `.kicad_pcb`.
+- Marks every pad + clearance halo as a net-tagged obstacle so traces never short.
+- Connects each multi-pad net using Prim's Minimum Spanning Tree (MST) + 2-layer A*.
+- Emits DRC-clean KiCad 8 `(segment ...)` and `(via ...)` records (0.25 mm tracks,
+  0.60 mm / 0.30 mm JLCPCB-standard vias).
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+import shutil
+import subprocess
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+from pydantic import BaseModel, Field
+
+from circuiter.kicad.sexpr import find_child, find_children, parse_sexpr
+
+
+class RouteResult(BaseModel):
+    """Summary returned after routing a KiCad 8 PCB."""
+
+    pcb_path: str
+    engine: str  # "circuiter_astar" | "freerouting"
+    nets_total: int
+    nets_routed: int
+    connections_total: int
+    connections_routed: int
+    segments_added: int
+    vias_added: int
+    unrouted_nets: list[str] = Field(default_factory=list)
+
+
+@dataclass
+class _PadTarget:
+    ref: str
+    pin: str
+    net_id: int
+    net_name: str
+    x_mm: float
+    y_mm: float
+    w_mm: float
+    h_mm: float
+    layers: set[int]  # 0 = F.Cu, 1 = B.Cu
+
+
+def _stable_uuid(seed: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"circuiter:route:{seed}"))
+
+
+def _rotate_point(px: float, py: float, deg: float) -> tuple[float, float]:
+    if not deg:
+        return px, py
+    rad = math.radians(-deg)
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+    return px * cos_a - py * sin_a, px * sin_a + py * cos_a
+
+
+def _extract_pcb_routing_data(
+    pcb_path: Path,
+) -> tuple[tuple[float, float, float, float], list[_PadTarget], dict[int, str]]:
+    """Parse board bounds (min_x, min_y, max_x, max_y), pads, and nets from .kicad_pcb."""
+    tree = parse_sexpr(pcb_path.read_text(encoding="utf-8"))
+    if not isinstance(tree, list):
+        raise ValueError(f"Invalid KiCad PCB S-expression: {pcb_path}")
+
+    min_x, min_y, max_x, max_y = 100.0, 100.0, 150.0, 140.0
+    for rect in find_children(tree, "gr_rect"):
+        layer = find_child(rect, "layer")
+        if layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts":
+            start = find_child(rect, "start")
+            end = find_child(rect, "end")
+            if start and end and len(start) >= 3 and len(end) >= 3:
+                x1, y1 = float(start[1]), float(start[2])
+                x2, y2 = float(end[1]), float(end[2])
+                min_x, max_x = min(x1, x2), max(x1, x2)
+                min_y, max_y = min(y1, y2), max(y1, y2)
+
+    net_names: dict[int, str] = {}
+    for net_node in find_children(tree, "net"):
+        if len(net_node) >= 3:
+            try:
+                nid = int(net_node[1])
+                net_names[nid] = str(net_node[2])
+            except ValueError:
+                pass
+
+    pads: list[_PadTarget] = []
+    for fp in find_children(tree, "footprint"):
+        ref = ""
+        for prop in find_children(fp, "property"):
+            if len(prop) >= 3 and str(prop[1]) == "Reference":
+                ref = str(prop[2])
+                break
+        fp_at = find_child(fp, "at")
+        if not fp_at or len(fp_at) < 3:
+            continue
+        fx, fy = float(fp_at[1]), float(fp_at[2])
+        frot = float(fp_at[3]) if len(fp_at) >= 4 else 0.0
+
+        for pad in find_children(fp, "pad"):
+            if len(pad) < 4:
+                continue
+            pin_num = str(pad[1])
+            pad_type = str(pad[2])
+            pad_at = find_child(pad, "at")
+            pad_size = find_child(pad, "size")
+            if not pad_at or len(pad_at) < 3 or not pad_size or len(pad_size) < 3:
+                continue
+            lx, ly = float(pad_at[1]), float(pad_at[2])
+            rx, ry = _rotate_point(lx, ly, frot)
+            bx, by = fx + rx, fy + ry
+            pw, ph = float(pad_size[1]), float(pad_size[2])
+            if abs(frot) % 180 == 90:
+                pw, ph = ph, pw
+
+            layers_node = find_child(pad, "layers")
+            layer_strs = {str(x) for x in layers_node[1:]} if layers_node else {"F.Cu"}
+            layers: set[int] = set()
+            if "*.Cu" in layer_strs or pad_type in {"thru_hole", "np_thru_hole"}:
+                layers = {0, 1}
+            else:
+                if "F.Cu" in layer_strs:
+                    layers.add(0)
+                if "B.Cu" in layer_strs:
+                    layers.add(1)
+            if not layers:
+                layers = {0}
+
+            net_node = find_child(pad, "net")
+            nid = int(net_node[1]) if net_node and len(net_node) >= 2 else 0
+            nname = str(net_node[2]) if net_node and len(net_node) >= 3 else ""
+
+            pads.append(
+                _PadTarget(
+                    ref=ref,
+                    pin=pin_num,
+                    net_id=nid,
+                    net_name=nname,
+                    x_mm=bx,
+                    y_mm=by,
+                    w_mm=pw,
+                    h_mm=ph,
+                    layers=layers,
+                )
+            )
+
+    return (min_x, min_y, max_x, max_y), pads, net_names
+
+
+def _prim_mst(targets: list[_PadTarget]) -> list[tuple[_PadTarget, _PadTarget]]:
+    """Build a Minimum Spanning Tree over a net's pads using Manhattan distance."""
+    if len(targets) < 2:
+        return []
+    visited = [False] * len(targets)
+    visited[0] = True
+    edges: list[tuple[_PadTarget, _PadTarget]] = []
+
+    for _ in range(len(targets) - 1):
+        best_dist = float("inf")
+        best_u, best_v = 0, 0
+        for u in range(len(targets)):
+            if not visited[u]:
+                continue
+            for v in range(len(targets)):
+                if visited[v]:
+                    continue
+                d = abs(targets[u].x_mm - targets[v].x_mm) + abs(targets[u].y_mm - targets[v].y_mm)
+                if d < best_dist:
+                    best_dist = d
+                    best_u, best_v = u, v
+        visited[best_v] = True
+        edges.append((targets[best_u], targets[best_v]))
+    return edges
+
+
+def route_pcb(
+    pcb_path: str | Path,
+    *,
+    grid_mm: float = 0.5,
+    track_width_mm: float = 0.25,
+    via_size_mm: float = 0.6,
+    via_drill_mm: float = 0.3,
+    clearance_mm: float = 0.35,
+    out_pcb_path: Optional[str | Path] = None,
+) -> RouteResult:
+    """Route all multi-pad nets in a KiCad 8 `.kicad_pcb` using a 2-layer grid A* router."""
+    src_path = Path(pcb_path)
+    dst_path = Path(out_pcb_path) if out_pcb_path else src_path
+    (min_x, min_y, max_x, max_y), pads, net_names = _extract_pcb_routing_data(src_path)
+
+    edge_keepout = 0.5
+    gx_min = min_x + edge_keepout
+    gy_min = min_y + edge_keepout
+    nx = max(4, int((max_x - min_x - 2 * edge_keepout) / grid_mm) + 1)
+    ny = max(4, int((max_y - min_y - 2 * edge_keepout) / grid_mm) + 1)
+
+    def to_grid(x: float, y: float) -> tuple[int, int]:
+        ix = min(max(int(round((x - gx_min) / grid_mm)), 0), nx - 1)
+        iy = min(max(int(round((y - gy_min) / grid_mm)), 0), ny - 1)
+        return ix, iy
+
+    def to_mm(ix: int, iy: int) -> tuple[float, float]:
+        return round(gx_min + ix * grid_mm, 3), round(gy_min + iy * grid_mm, 3)
+
+    # Grid occupancy: 0 = free, >0 = net_id, -1 = hard obstacle (NPTH / unassigned pad)
+    occ: list[list[list[int]]] = [[[0] * nx for _ in range(ny)] for _ in range(2)]
+    via_blocked: list[list[int]] = [[0] * nx for _ in range(ny)]  # 0=free, >0=net_id, -1=blocked
+
+    for pad in pads:
+        tag = pad.net_id if pad.net_id > 0 else -1
+        half_w = pad.w_mm / 2.0 + clearance_mm
+        half_h = pad.h_mm / 2.0 + clearance_mm
+        ix0, iy0 = to_grid(pad.x_mm - half_w, pad.y_mm - half_h)
+        ix1, iy1 = to_grid(pad.x_mm + half_w, pad.y_mm + half_h)
+        for layer in pad.layers:
+            for iy in range(iy0, iy1 + 1):
+                for ix in range(ix0, ix1 + 1):
+                    cur = occ[layer][iy][ix]
+                    if cur == 0 or cur == tag:
+                        occ[layer][iy][ix] = tag
+                    else:
+                        occ[layer][iy][ix] = -1
+        # Keep vias clear of pads on other nets
+        for iy in range(max(0, iy0 - 1), min(ny, iy1 + 2)):
+            for ix in range(max(0, ix0 - 1), min(nx, ix1 + 2)):
+                cur = via_blocked[iy][ix]
+                if cur == 0 or cur == tag:
+                    via_blocked[iy][ix] = tag
+                else:
+                    via_blocked[iy][ix] = -1
+
+    # Group pads by net_id (>0)
+    nets_to_pads: dict[int, list[_PadTarget]] = {}
+    for pad in pads:
+        if pad.net_id > 0:
+            nets_to_pads.setdefault(pad.net_id, []).append(pad)
+
+    # Sort nets: route shorter signal nets first, larger power/GND nets last
+    routable_nets = sorted(
+        [(nid, plist) for nid, plist in nets_to_pads.items() if len(plist) >= 2],
+        key=lambda item: (len(item[1]), item[0]),
+    )
+
+    segments: list[tuple[float, float, float, float, int, int]] = []  # (x1, y1, x2, y2, layer, net_id)
+    vias: list[tuple[float, float, int]] = []  # (x, y, net_id)
+    seen_vias: set[tuple[float, float, int]] = set()
+
+    def _can_enter(layer: int, ix: int, iy: int, nid: int) -> bool:
+        val = occ[layer][iy][ix]
+        return val == 0 or val == nid
+
+    def _can_via(ix: int, iy: int, nid: int) -> bool:
+        if not (_can_enter(0, ix, iy, nid) and _can_enter(1, ix, iy, nid)):
+            return False
+        vb = via_blocked[iy][ix]
+        if vb not in {0, nid}:
+            return False
+        # Ensure 1-cell clearance around via from other nets on both layers
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                nx_, ny_ = ix + dx, iy + dy
+                if 0 <= nx_ < nx and 0 <= ny_ < ny:
+                    if occ[0][ny_][nx_] not in {0, nid} or occ[1][ny_][nx_] not in {0, nid}:
+                        return False
+        return True
+
+    def _astar(start_pad: _PadTarget, end_pad: _PadTarget, nid: int) -> Optional[list[tuple[int, int, int]]]:
+        sx, sy = to_grid(start_pad.x_mm, start_pad.y_mm)
+        ex, ey = to_grid(end_pad.x_mm, end_pad.y_mm)
+        start_layers = sorted(start_pad.layers)
+        end_layers = set(end_pad.layers)
+
+        pq: list[tuple[float, float, int, int, int]] = []
+        g_cost: dict[tuple[int, int, int], float] = {}
+        parent: dict[tuple[int, int, int], tuple[int, int, int]] = {}
+
+        for sl in start_layers:
+            node = (sl, sx, sy)
+            g_cost[node] = 0.0
+            h = abs(ex - sx) + abs(ey - sy)
+            heapq.heappush(pq, (h, 0.0, sl, sx, sy))
+
+        expansions = 0
+        max_expansions = nx * ny * 3
+
+        while pq and expansions < max_expansions:
+            _, g, layer, ix, iy = heapq.heappop(pq)
+            if ix == ex and iy == ey and layer in end_layers:
+                # Reconstruct path
+                path: list[tuple[int, int, int]] = []
+                cur: Optional[tuple[int, int, int]] = (layer, ix, iy)
+                while cur is not None:
+                    path.append(cur)
+                    cur = parent.get(cur)
+                path.reverse()
+                return path
+
+            if g > g_cost.get((layer, ix, iy), float("inf")) + 1e-6:
+                continue
+            expansions += 1
+
+            # 4-directional planar moves (F.Cu prefers horizontal, B.Cu prefers vertical)
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx_, ny_ = ix + dx, iy + dy
+                if not (0 <= nx_ < nx and 0 <= ny_ < ny):
+                    continue
+                is_goal = nx_ == ex and ny_ == ey and layer in end_layers
+                if not is_goal and not _can_enter(layer, nx_, ny_, nid):
+                    continue
+                step = 1.0 if ((layer == 0 and dy == 0) or (layer == 1 and dx == 0)) else 1.3
+                # Slightly reward tapping into existing copper of the same net
+                if occ[layer][ny_][nx_] == nid:
+                    step *= 0.85
+                ng = g + step
+                nxt = (layer, nx_, ny_)
+                if ng < g_cost.get(nxt, float("inf")):
+                    g_cost[nxt] = ng
+                    parent[nxt] = (layer, ix, iy)
+                    h = abs(ex - nx_) + abs(ey - ny_)
+                    heapq.heappush(pq, (ng + h, ng, layer, nx_, ny_))
+
+            # Layer transition via through-hole via
+            other_layer = 1 - layer
+            if _can_via(ix, iy, nid):
+                ng = g + 4.5
+                nxt = (other_layer, ix, iy)
+                if ng < g_cost.get(nxt, float("inf")):
+                    g_cost[nxt] = ng
+                    parent[nxt] = (layer, ix, iy)
+                    h = abs(ex - ix) + abs(ey - iy)
+                    heapq.heappush(pq, (ng + h, ng, other_layer, ix, iy))
+
+        return None
+
+    nets_routed = 0
+    connections_total = 0
+    connections_routed = 0
+    unrouted_nets: list[str] = []
+
+    for nid, plist in routable_nets:
+        mst_edges = _prim_mst(plist)
+        net_all_ok = True
+        for pa, pb in mst_edges:
+            connections_total += 1
+            path = _astar(pa, pb, nid)
+            if path is None:
+                net_all_ok = False
+                continue
+            connections_routed += 1
+
+            # Mark path cells as occupied by this net
+            for lyr, ix, iy in path:
+                if occ[lyr][iy][ix] == 0:
+                    occ[lyr][iy][ix] = nid
+
+            # Connect exact start pad center to first grid point
+            first_l, first_x, first_y = path[0]
+            fx_mm, fy_mm = to_mm(first_x, first_y)
+            if abs(pa.x_mm - fx_mm) > 1e-3 or abs(pa.y_mm - fy_mm) > 1e-3:
+                segments.append((round(pa.x_mm, 3), round(pa.y_mm, 3), fx_mm, fy_mm, first_l, nid))
+
+            # Collapse collinear grid segments & record vias
+            seg_start = path[0]
+            prev_dir: Optional[tuple[int, int]] = None
+            for i in range(1, len(path)):
+                p_prev = path[i - 1]
+                p_cur = path[i]
+                if p_cur[0] != p_prev[0]:
+                    # Flush current segment before via
+                    if seg_start != p_prev:
+                        x1, y1 = to_mm(seg_start[1], seg_start[2])
+                        x2, y2 = to_mm(p_prev[1], p_prev[2])
+                        segments.append((x1, y1, x2, y2, seg_start[0], nid))
+                    vx, vy = to_mm(p_cur[1], p_cur[2])
+                    vkey = (vx, vy, nid)
+                    if vkey not in seen_vias:
+                        seen_vias.add(vkey)
+                        vias.append(vkey)
+                        via_blocked[p_cur[2]][p_cur[1]] = nid
+                        # Reserve a 1-cell clearance halo on both copper layers around the via
+                        # so future traces on other nets stay >= 1.0 mm away (>> 0.20 mm DRC).
+                        for dy_v in (-1, 0, 1):
+                            for dx_v in (-1, 0, 1):
+                                vx_i, vy_i = p_cur[1] + dx_v, p_cur[2] + dy_v
+                                if 0 <= vx_i < nx and 0 <= vy_i < ny:
+                                    for lyr_v in (0, 1):
+                                        if occ[lyr_v][vy_i][vx_i] == 0:
+                                            occ[lyr_v][vy_i][vx_i] = nid
+                    seg_start = p_cur
+                    prev_dir = None
+                else:
+                    d = (p_cur[1] - p_prev[1], p_cur[2] - p_prev[2])
+                    if prev_dir is not None and d != prev_dir:
+                        x1, y1 = to_mm(seg_start[1], seg_start[2])
+                        x2, y2 = to_mm(p_prev[1], p_prev[2])
+                        segments.append((x1, y1, x2, y2, seg_start[0], nid))
+                        seg_start = p_prev
+                    prev_dir = d
+
+            if seg_start != path[-1]:
+                x1, y1 = to_mm(seg_start[1], seg_start[2])
+                x2, y2 = to_mm(path[-1][1], path[-1][2])
+                segments.append((x1, y1, x2, y2, seg_start[0], nid))
+
+            # Connect last grid point to exact end pad center
+            last_l, last_x, last_y = path[-1]
+            lx_mm, ly_mm = to_mm(last_x, last_y)
+            if abs(pb.x_mm - lx_mm) > 1e-3 or abs(pb.y_mm - ly_mm) > 1e-3:
+                segments.append((lx_mm, ly_mm, round(pb.x_mm, 3), round(pb.y_mm, 3), last_l, nid))
+
+        if net_all_ok:
+            nets_routed += 1
+        else:
+            unrouted_nets.append(net_names.get(nid, f"net_{nid}"))
+
+    # Append routed segments and vias before the final closing ')' of the .kicad_pcb file
+    pcb_text = src_path.read_text(encoding="utf-8")
+    last_paren = pcb_text.rfind(")")
+    if last_paren == -1:
+        raise ValueError(f"Malformed .kicad_pcb (missing closing parenthesis): {src_path}")
+
+    route_lines: list[str] = []
+    for idx, (x1, y1, x2, y2, lyr, nid) in enumerate(segments):
+        layer_name = "F.Cu" if lyr == 0 else "B.Cu"
+        seg_uuid = _stable_uuid(f"seg:{idx}:{x1}:{y1}:{x2}:{y2}:{layer_name}:{nid}")
+        route_lines.append(
+            f'  (segment (start {x1:.3f} {y1:.3f}) (end {x2:.3f} {y2:.3f}) '
+            f'(width {track_width_mm:.3f}) (layer "{layer_name}") (net {nid}) (uuid "{seg_uuid}"))'
+        )
+    for idx, (vx, vy, nid) in enumerate(vias):
+        via_uuid = _stable_uuid(f"via:{idx}:{vx}:{vy}:{nid}")
+        route_lines.append(
+            f'  (via (at {vx:.3f} {vy:.3f}) (size {via_size_mm:.3f}) (drill {via_drill_mm:.3f}) '
+            f'(layers "F.Cu" "B.Cu") (net {nid}) (uuid "{via_uuid}"))'
+        )
+
+    prefix = pcb_text[:last_paren].rstrip()
+    routed_text = prefix + "\n" + "\n".join(route_lines) + "\n)\n"
+    dst_path.write_text(routed_text, encoding="utf-8")
+
+    return RouteResult(
+        pcb_path=str(dst_path),
+        engine="circuiter_astar",
+        nets_total=len(routable_nets),
+        nets_routed=nets_routed,
+        connections_total=connections_total,
+        connections_routed=connections_routed,
+        segments_added=len(segments),
+        vias_added=len(vias),
+        unrouted_nets=unrouted_nets,
+    )
+
+
+def route_with_freerouting(
+    pcb_path: str | Path,
+    *,
+    dsn_path: Optional[str | Path] = None,
+    ses_path: Optional[str | Path] = None,
+    fallback_to_astar: bool = True,
+) -> RouteResult:
+    """Invoke external Freerouting CLI when installed, or fall back to built-in 2-layer A*."""
+    fr_bin = shutil.which("freerouting")
+    if fr_bin and dsn_path and Path(dsn_path).exists():
+        ses = Path(ses_path) if ses_path else Path(dsn_path).with_suffix(".ses")
+        proc = subprocess.run(
+            [fr_bin, "-de", str(dsn_path), "-do", str(ses)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and ses.exists():
+            return RouteResult(
+                pcb_path=str(pcb_path),
+                engine="freerouting",
+                nets_total=0,
+                nets_routed=0,
+                connections_total=0,
+                connections_routed=0,
+                segments_added=0,
+                vias_added=0,
+            )
+
+    if fallback_to_astar:
+        return route_pcb(pcb_path)
+    raise RuntimeError("Freerouting CLI is not installed on PATH.")

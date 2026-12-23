@@ -23,6 +23,16 @@ from circuiter.parts import (
     list_verified_parts,
     resolve_verified_part,
 )
+from circuiter.pcb import (
+    FabPackage,
+    RouteResult,
+    auto_place_board,
+    export_jlcpcb_bom,
+    export_jlcpcb_cpl,
+    export_jlcpcb_fab_package,
+    route_pcb,
+    route_with_freerouting,
+)
 
 __all__ = [
     "BoardSpec",
@@ -33,6 +43,7 @@ __all__ = [
     "ComponentSpec",
     "DesignDecision",
     "EasyEDAFootprint",
+    "FabPackage",
     "JLCPartCandidate",
     "JLCSearchClient",
     "NetEndpoint",
@@ -42,9 +53,16 @@ __all__ = [
     "PinElectricalType",
     "PinSpec",
     "PowerRailSpec",
+    "RouteResult",
     "SafetyViolationError",
     "UnverifiedPinError",
+    "auto_place_board",
     "diff_circuits",
+    "export_jlcpcb_bom",
+    "export_jlcpcb_cpl",
+    "export_jlcpcb_fab_package",
     "list_verified_parts",
     "resolve_verified_part",
+    "route_pcb",
+    "route_with_freerouting",
 ]

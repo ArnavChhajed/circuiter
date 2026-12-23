@@ -1,0 +1,166 @@
+"""JLCPCB one-click manufacturing export: Gerbers, Excellon drills, ZIP, BOM CSV, and CPL CSV.
+
+Generates the exact files JLCPCB's order page expects:
+1. `gerbers/` + `gerbers.zip`: KiCad 8 Gerbers (F.Cu, B.Cu, F.Mask, B.Mask, F.SilkS,
+   B.SilkS, F.Paste, B.Paste, Edge.Cuts) + Excellon `.drl` drill files.
+2. `bom_jlcpcb.csv`: Grouped Bill of Materials (`Comment,Designator,Footprint,LCSC Part #`).
+3. `cpl_jlcpcb.csv`: Pick-and-Place Centroid file (`Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`).
+"""
+
+from __future__ import annotations
+
+import csv
+import shutil
+import subprocess
+import zipfile
+from pathlib import Path
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+from circuiter.ir.schema import CircuitIR
+from circuiter.kicad.cli import export_gerbers
+from circuiter.pcb.placement import BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
+
+
+class FabPackage(BaseModel):
+    """Paths and counts for a generated JLCPCB fabrication package."""
+
+    out_dir: str
+    gerber_dir: str
+    gerber_zip: str
+    bom_csv: str
+    cpl_csv: str
+    gerber_files: list[str] = Field(default_factory=list)
+    drill_files: list[str] = Field(default_factory=list)
+    bom_line_count: int
+    cpl_part_count: int
+
+
+def export_jlcpcb_bom(ir: CircuitIR, out_csv: str | Path) -> Path:
+    """Write a JLCPCB-formatted grouped BOM CSV (`Comment,Designator,Footprint,LCSC Part #`)."""
+    out_path = Path(out_csv)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    grouped: dict[tuple[str, str, str], list[str]] = {}
+    for comp in ir.components:
+        key = (comp.value, comp.footprint, comp.sourcing.lcsc_part or "")
+        grouped.setdefault(key, []).append(comp.ref)
+
+    with out_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Comment", "Designator", "Footprint", "LCSC Part #"])
+        for (val, fp, lcsc), refs in sorted(grouped.items(), key=lambda kv: kv[1][0]):
+            writer.writerow([val, ",".join(sorted(refs)), fp, lcsc])
+
+    return out_path
+
+
+def export_jlcpcb_cpl(
+    ir: CircuitIR,
+    out_csv: str | Path,
+    *,
+    origin_x_mm: float = BOARD_ORIGIN_X_MM,
+    origin_y_mm: float = BOARD_ORIGIN_Y_MM,
+) -> Path:
+    """Write a JLCPCB-formatted Pick-and-Place CPL CSV with mm coordinates relative to board origin."""
+    out_path = Path(out_csv)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with out_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"])
+        for comp in sorted(ir.components, key=lambda c: c.ref):
+            mid_x = round((comp.x_mm if comp.x_mm is not None else origin_x_mm) - origin_x_mm, 3)
+            mid_y = round((comp.y_mm if comp.y_mm is not None else origin_y_mm) - origin_y_mm, 3)
+            layer = "bottom" if (comp.pads and all(p.layer == "B.Cu" for p in comp.pads)) else "top"
+            writer.writerow(
+                [
+                    comp.ref,
+                    comp.value,
+                    comp.footprint,
+                    f"{mid_x:.3f}mm",
+                    f"{mid_y:.3f}mm",
+                    f"{comp.rotation_deg:.1f}",
+                    layer,
+                ]
+            )
+
+    return out_path
+
+
+def _export_excellon_drill(pcb_path: Path, out_dir: Path) -> list[Path]:
+    """Run `kicad-cli pcb export drill` to produce Excellon drill files (.drl)."""
+    binary = shutil.which("kicad-cli")
+    if not binary:
+        raise RuntimeError("kicad-cli not found on PATH; cannot export Excellon drill files.")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [
+            binary,
+            "pcb",
+            "export",
+            "drill",
+            "--format",
+            "excellon",
+            "--drill-origin",
+            "absolute",
+            "--excellon-units",
+            "mm",
+            "-o",
+            str(out_dir) + "/",
+            str(pcb_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"kicad-cli drill export failed: {proc.stderr or proc.stdout}")
+    return sorted(out_dir.glob("*.drl"))
+
+
+def export_jlcpcb_fab_package(
+    ir: CircuitIR,
+    pcb_path: str | Path,
+    out_dir: str | Path,
+    *,
+    zip_name: Optional[str] = None,
+) -> FabPackage:
+    """Export Gerbers, Excellon drill files, gerbers.zip, JLCPCB BOM CSV, and CPL CSV."""
+    pcb = Path(pcb_path)
+    if not pcb.exists():
+        raise FileNotFoundError(f"PCB file not found: {pcb}")
+
+    root = Path(out_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    gerber_dir = root / "gerbers"
+
+    export_gerbers(pcb, gerber_dir)
+    gerber_files = sorted(
+        p for p in gerber_dir.iterdir() if p.is_file() and p.suffix.lower() != ".drl"
+    )
+    drill_files = _export_excellon_drill(pcb, gerber_dir)
+
+    archive_path = root / (zip_name or f"{ir.project_name}_gerbers.zip")
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for f in sorted(set(gerber_files) | set(drill_files)):
+            zf.write(f, arcname=f.name)
+
+    bom_path = export_jlcpcb_bom(ir, root / "bom_jlcpcb.csv")
+    cpl_path = export_jlcpcb_cpl(ir, root / "cpl_jlcpcb.csv")
+
+    with bom_path.open("r", encoding="utf-8") as fh:
+        bom_lines = max(sum(1 for _ in fh) - 1, 0)
+
+    return FabPackage(
+        out_dir=str(root),
+        gerber_dir=str(gerber_dir),
+        gerber_zip=str(archive_path),
+        bom_csv=str(bom_path),
+        cpl_csv=str(cpl_path),
+        gerber_files=[f.name for f in gerber_files],
+        drill_files=[f.name for f in drill_files],
+        bom_line_count=bom_lines,
+        cpl_part_count=len(ir.components),
+    )
