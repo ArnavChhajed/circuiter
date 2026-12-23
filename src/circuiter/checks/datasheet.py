@@ -91,20 +91,29 @@ def _is_gnd_net(net_name: str) -> bool:
     return u in {"GND", "AGND", "DGND", "VSS", "0V"} or u.startswith("GND")
 
 
-def _infer_rail_voltage(net_name: str, rails: dict[str, PowerRailSpec]) -> Optional[float]:
+def _infer_rail_voltage(
+    net_name: str,
+    rails: dict[str, PowerRailSpec],
+    nets: Optional[dict[str, NetSpec]] = None,
+) -> Optional[float]:
     if net_name in rails:
         return rails[net_name].voltage_v
+    if nets and net_name in nets and nets[net_name].voltage_v is not None:
+        return nets[net_name].voltage_v
     u = net_name.upper()
     if _is_gnd_net(u):
         return 0.0
-    if "3V3" in u or "3.3V" in u:
-        return 3.3
-    if "5V" in u or "VBUS" in u:
+    # Match compact decimal notation like 3V3, 1V8, 2V5
+    m_compact = re.search(r"(?<![A-Z0-9.])(\d+)V(\d+)(?![A-Z0-9])", u)
+    if m_compact:
+        return float(f"{m_compact.group(1)}.{m_compact.group(2)}")
+    # Match explicit voltage tokens like +2.5V, 3.3V, 5V, 12V, VCC_5V
+    m_dec = re.search(r"(?<![0-9.])(\d+(?:\.\d+)?)V(?![A-Z0-9])", u)
+    if m_dec:
+        return float(m_dec.group(1))
+    tokens = set(re.split(r"[^A-Z0-9]+", u))
+    if "VBUS" in tokens:
         return 5.0
-    if "12V" in u:
-        return 12.0
-    if "24V" in u:
-        return 24.0
     return None
 
 
@@ -164,7 +173,7 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
                     net_name = pin_to_net.get((comp.ref, p.number))
                     if not net_name:
                         continue
-                    v = _infer_rail_voltage(net_name, rails_by_net)
+                    v = _infer_rail_voltage(net_name, rails_by_net, nets_by_name)
                     if v is not None and v > abs_max_v:
                         findings.append(
                             CheckFinding(
@@ -193,8 +202,8 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
             continue
         vin_net = vin_hit[1]
         vout_net = vout_hit[1]
-        vin_v = _infer_rail_voltage(vin_net, rails_by_net)
-        vout_v = _infer_rail_voltage(vout_net, rails_by_net)
+        vin_v = _infer_rail_voltage(vin_net, rails_by_net, nets_by_name)
+        vout_v = _infer_rail_voltage(vout_net, rails_by_net, nets_by_name)
         if vin_v is not None and vout_v is not None:
             dropout_v = 1.1
             if vin_v < vout_v + dropout_v - 1e-6:
@@ -281,7 +290,7 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
     for net_name in sorted(i2c_nets):
         has_pullup = False
         for r_comp, other_net in _resistors_on_net(net_name):
-            v = _infer_rail_voltage(other_net, rails_by_net)
+            v = _infer_rail_voltage(other_net, rails_by_net, nets_by_name)
             ohms = _parse_resistance_ohms(r_comp.value)
             if v is not None and v > 0.0 and (ohms is None or 1000.0 <= ohms <= 15000.0):
                 has_pullup = True
@@ -324,10 +333,10 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
             continue
         en_net = en_hit[1]
         has_pullup = any(
-            (_infer_rail_voltage(other_net, rails_by_net) or 0.0) > 0.0
+            (_infer_rail_voltage(other_net, rails_by_net, nets_by_name) or 0.0) > 0.0
             for _, other_net in _resistors_on_net(en_net)
         )
-        if not has_pullup and (_infer_rail_voltage(en_net, rails_by_net) or 0.0) <= 0.0:
+        if not has_pullup and (_infer_rail_voltage(en_net, rails_by_net, nets_by_name) or 0.0) <= 0.0:
             findings.append(
                 CheckFinding(
                     rule_id="ESP32_EN_PULLUP",
@@ -351,8 +360,8 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
         n0 = pin_to_net.get((comp.ref, comp.pins[0].number))
         n1 = pin_to_net.get((comp.ref, comp.pins[1].number))
         if n0 and n1:
-            v0 = _infer_rail_voltage(n0, rails_by_net)
-            v1 = _infer_rail_voltage(n1, rails_by_net)
+            v0 = _infer_rail_voltage(n0, rails_by_net, nets_by_name)
+            v1 = _infer_rail_voltage(n1, rails_by_net, nets_by_name)
             if v0 is not None and v1 is not None and abs(v0 - v1) >= 2.0:
                 findings.append(
                     CheckFinding(
