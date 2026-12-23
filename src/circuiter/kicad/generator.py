@@ -243,7 +243,11 @@ def _generate_schematic(ir: CircuitIR) -> str:
 
 
 def _pad_layout_for_component(comp: ComponentSpec) -> list[tuple[str, float, float, float, float]]:
-    """Generate clean, DRC-safe SMD pad coordinates (pin_num, x, y, w, h) in mm."""
+    """Generate clean, DRC-safe SMD pad coordinates (pin_num, x, y, w, h) in mm.
+
+    Note: Day 2 replaces fallback land patterns with exact EasyEDA/LCSC footprints.
+    """
+    fp_upper = comp.footprint.upper()
     n = len(comp.pins)
     if n == 2:
         # Standard 0603/0805 two-pad passive layout
@@ -251,12 +255,21 @@ def _pad_layout_for_component(comp: ComponentSpec) -> list[tuple[str, float, flo
             (comp.pins[0].number, -0.8, 0.0, 0.8, 0.9),
             (comp.pins[1].number, 0.8, 0.0, 0.8, 0.9),
         ]
-    if n == 3:
-        # SOT-23 / SOT-223 style 3-pad layout
+    if n == 3 and "SOT-223" in fp_upper:
+        # Standard SOT-223-3_TabPin2 land pattern: 3 leads along bottom (2.30mm pitch)
+        # plus the top thermal tab electrically connected to pin 2 (VOUT on AMS1117).
         return [
-            (comp.pins[0].number, -1.5, -1.1, 0.8, 0.9),
-            (comp.pins[1].number, 0.0, -1.1, 0.8, 0.9),
-            (comp.pins[2].number, 1.5, 1.1, 1.2, 0.9),
+            (comp.pins[0].number, -2.30, 3.15, 0.95, 2.00),
+            (comp.pins[1].number, 0.00, 3.15, 0.95, 2.00),
+            (comp.pins[2].number, 2.30, 3.15, 0.95, 2.00),
+            (comp.pins[1].number, 0.00, -3.15, 3.80, 2.00),
+        ]
+    if n == 3:
+        # Standard SOT-23 3-pad layout (pins 1 & 2 on bottom, pin 3 centered on top)
+        return [
+            (comp.pins[0].number, -0.95, 1.1, 0.6, 0.8),
+            (comp.pins[1].number, 0.95, 1.1, 0.6, 0.8),
+            (comp.pins[2].number, 0.0, -1.1, 0.6, 0.8),
         ]
     # Dual-row SMD IC / connector layout with generous 1.27mm pitch
     n_left = math.ceil(n / 2)
@@ -377,10 +390,10 @@ def _generate_pcb(ir: CircuitIR) -> str:
                 f'    (fp_rect (start {-max_x:.2f} {-max_y:.2f}) (end {max_x:.2f} {max_y:.2f}) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd") (uuid "{_stable_uuid(comp.ref + ":crtyd")}"))',
             ]
         )
-        for pin_num, px, py, pw, ph in pads:
+        for pad_idx, (pin_num, px, py, pw, ph) in enumerate(pads):
             net_name = pin_to_net.get((comp.ref, pin_num), "")
             net_id = net_ids.get(net_name, 0)
-            pad_uuid = _stable_uuid(f"{ir.project_name}:pad:{comp.ref}:{pin_num}")
+            pad_uuid = _stable_uuid(f"{ir.project_name}:pad:{comp.ref}:{pin_num}:{pad_idx}")
             lines.append(
                 f'    (pad {quote_str(pin_num)} smd roundrect (at {px:.3f} {py:.3f}) (size {pw:.3f} {ph:.3f}) '
                 f'(layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) '
