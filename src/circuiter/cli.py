@@ -169,10 +169,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "edit":
         from circuiter.agent import CircuitAgent
 
-        if args.source.suffix == ".kicad_sch":
-            existing_ir = parse_kicad_project(args.source)
+        source_path = args.source.resolve()
+        if args.out_dir.resolve() == source_path.parent:
+            print(
+                "Error: --out-dir must be a different directory than the source project "
+                "so existing KiCad files and PCB routing are never overwritten in place."
+            )
+            return 1
+        if source_path.suffix == ".kicad_sch":
+            existing_ir = parse_kicad_project(source_path)
         else:
-            existing_ir = CircuitIR.model_validate_json(args.source.read_text(encoding="utf-8"))
+            existing_ir = CircuitIR.model_validate_json(source_path.read_text(encoding="utf-8"))
         agent = CircuitAgent(provider_name=args.provider, model=args.model)
         result = agent.edit(existing_ir, args.instruction, args.out_dir, max_attempts=args.max_attempts)
         print(result.explanation_md)
