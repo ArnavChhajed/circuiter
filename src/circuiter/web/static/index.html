@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Circuiter Studio — AI PCB Design Engine</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">C</div>
+      <div>
+        <div class="brand-title">Circuiter Studio</div>
+        <div class="brand-sub">Natural Language &rarr; Verified KiCad &amp; JLCPCB Hardware</div>
+      </div>
+    </div>
+
+    <div class="status-pills" id="status-pills">
+      <span class="pill pill-muted" id="pill-kicad">KiCad: checking...</span>
+      <span class="pill pill-muted" id="pill-erc">ERC: —</span>
+      <span class="pill pill-muted" id="pill-drc">DRC: —</span>
+      <span class="pill pill-muted" id="pill-spec">Datasheet: —</span>
+      <span class="pill pill-muted" id="pill-bom">BOM: —</span>
+    </div>
+
+    <div class="export-bar" id="export-bar">
+      <button class="btn btn-sm" id="btn-reroute" disabled title="Run 2-layer copper autorouter">Re-Route</button>
+      <a class="btn btn-sm btn-accent disabled" id="dl-gerbers" href="#" download>Gerbers ZIP</a>
+      <a class="btn btn-sm disabled" id="dl-bom" href="#" download>BOM CSV</a>
+      <a class="btn btn-sm disabled" id="dl-cpl" href="#" download>CPL CSV</a>
+      <a class="btn btn-sm disabled" id="dl-pcb" href="#" download>.kicad_pcb</a>
+      <a class="btn btn-sm disabled" id="dl-sch" href="#" download>.kicad_sch</a>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left: Chat-to-Board & Edit Panel -->
+    <section class="panel panel-left">
+      <div class="panel-header">
+        <span>Design &amp; Edit Chat</span>
+        <select id="board-select" class="select-sm" title="Switch recent board">
+          <option value="">New Board</option>
+        </select>
+      </div>
+
+      <div class="chat-feed" id="chat-feed">
+        <div class="empty-state" id="chat-empty">
+          <h3>Describe a circuit in plain English</h3>
+          <p>Circuiter writes deterministic Python Builder code, verifies real JLCPCB/LCSC parts, runs KiCad ERC/DRC + datasheet checks, autoroutes 2-layer copper, and explains every decision simply.</p>
+          <div class="chip-group">
+            <button class="chip" data-prompt="ESP32-C3 Wi-Fi board with BME280 temperature and humidity sensor and green status LED">ESP32-C3 + BME280 Weather Node</button>
+            <button class="chip" data-prompt="USB-C 5V to 3.3V AMS1117 power supply board with green status LED">USB-C 3.3V Power Breakout</button>
+            <button class="chip" data-prompt="ESP32-C3 USB-C board with a tactile reset button">ESP32-C3 + Reset Button</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="quick-edits hidden" id="quick-edits">
+        <span class="muted-label">Quick edits:</span>
+        <button class="chip chip-sm" data-edit="Add a green 3.3V status LED indicator">+ Status LED</button>
+        <button class="chip chip-sm" data-edit="Add a tactile reset push-button wired to ESP_EN">+ Reset Button</button>
+      </div>
+
+      <form class="chat-form" id="chat-form">
+        <div class="form-controls">
+          <select id="provider-select" class="select-sm" title="LLM provider">
+            <option value="demo">Demo (Keyless)</option>
+            <option value="auto">Auto (API Key)</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="openai">OpenAI</option>
+            <option value="gemini">Gemini</option>
+          </select>
+          <label class="toggle"><input type="checkbox" id="opt-route" checked /> Auto-route</label>
+          <label class="toggle" title="Off by default: only logs verified traces when you explicitly opt in"><input type="checkbox" id="opt-traces" /> Opt-in traces</label>
+        </div>
+        <div class="prompt-row">
+          <textarea id="prompt-input" rows="2" placeholder="Describe a new PCB, or ask to edit the current board..."></textarea>
+          <button type="submit" class="btn btn-primary" id="btn-submit">Build</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Center: Interactive PCB & Schematic Canvas -->
+    <section class="panel panel-center">
+      <div class="panel-header canvas-toolbar">
+        <div class="view-tabs">
+          <button class="tab-btn active" data-canvas="pcb">2-Layer PCB</button>
+          <button class="tab-btn" data-canvas="schematic">Block Schematic</button>
+        </div>
+        <div class="layer-toggles" id="layer-toggles">
+          <label class="layer-pill layer-fcu"><input type="checkbox" id="lyr-fcu" checked /> F.Cu</label>
+          <label class="layer-pill layer-bcu"><input type="checkbox" id="lyr-bcu" checked /> B.Cu</label>
+          <label class="layer-pill"><input type="checkbox" id="lyr-pads" checked /> Pads</label>
+          <label class="layer-pill"><input type="checkbox" id="lyr-silk" checked /> Silk</label>
+        </div>
+        <div class="zoom-controls">
+          <button class="btn btn-xs" id="zoom-out">-</button>
+          <button class="btn btn-xs" id="zoom-fit">Fit</button>
+          <button class="btn btn-xs" id="zoom-in">+</button>
+        </div>
+      </div>
+
+      <div class="canvas-stage" id="canvas-stage">
+        <svg id="pcb-svg" class="pcb-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="canvas-overlay" id="canvas-empty">
+          <div class="canvas-empty-card">
+            <div class="canvas-empty-title">No board loaded yet</div>
+            <div class="canvas-empty-sub">Pick a starter prompt on the left or describe your own low-voltage DC circuit (&le; 24V).</div>
+          </div>
+        </div>
+        <div class="net-banner hidden" id="net-banner">
+          <span>Highlighted net: <strong id="net-banner-name"></strong></span>
+          <button class="btn btn-xs" id="net-banner-clear">Clear</button>
+        </div>
+        <div class="tooltip hidden" id="pcb-tooltip"></div>
+      </div>
+    </section>
+
+    <!-- Right: Plain-English Why, JLCPCB BOM, Hardware Diff, Builder Code -->
+    <section class="panel panel-right">
+      <div class="panel-header inspector-tabs">
+        <button class="tab-btn active" data-tab="why">Why</button>
+        <button class="tab-btn" data-tab="bom">JLCPCB BOM</button>
+        <button class="tab-btn" data-tab="diff">Diff</button>
+        <button class="tab-btn" data-tab="code">Code</button>
+      </div>
+
+      <div class="inspector-body">
+        <div class="tab-pane active" id="tab-why">
+          <p class="muted">Generate a board to see a plain-English walkthrough of every part, power rail, engineering trade-off, and datasheet check.</p>
+        </div>
+
+        <div class="tab-pane" id="tab-bom">
+          <div id="bom-table-wrap">
+            <p class="muted">No components yet.</p>
+          </div>
+          <div class="part-search-box">
+            <h4>Live JLCPCB / LCSC Part Search</h4>
+            <form id="part-search-form" class="search-row">
+              <input type="text" id="part-search-input" placeholder="Search live JLCPCB stock (e.g. AMS1117, 10k 0603)..." />
+              <button type="submit" class="btn btn-sm btn-primary">Search</button>
+            </form>
+            <div id="part-search-results" class="search-results"></div>
+          </div>
+        </div>
+
+        <div class="tab-pane" id="tab-diff">
+          <p class="muted">Make an edit to your board to inspect a PR-style hardware diff (components added/changed, net updates, BOM cost delta, and risk flags).</p>
+        </div>
+
+        <div class="tab-pane" id="tab-code">
+          <pre class="code-block" id="builder-code"># Generated Python CircuitBuilder code will appear here.</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
