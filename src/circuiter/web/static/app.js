@@ -3,6 +3,9 @@
 const state = {
   board: null,
   canvasMode: "pcb",
+  side3d: "top",
+  dragPartsMode: false,
+  draggingComp: null,
   highlightedNet: null,
   zoom: 1.0,
   panX: 0,
@@ -93,7 +96,13 @@ function loadBoard(payload) {
   renderWhyPanel(payload);
   renderBomPanel(payload);
   renderDiffPanel(payload);
+  renderHistoryPanel(payload);
   $("builder-code").textContent = payload.builder_code || "# No builder code saved.";
+  const glb = $("dl-glb");
+  if (glb) {
+    glb.href = `/api/boards/${payload.board_id}/model.glb`;
+    glb.classList.remove("disabled");
+  }
   refreshBoardList();
 }
 
@@ -246,13 +255,27 @@ function renderBomPanel(b) {
 }
 
 function renderDiffPanel(b) {
-  const d = b.diff;
+  const pending = b.pending_edit;
+  const d = pending ? pending.diff : b.diff;
   if (!d) {
     $("tab-diff").innerHTML = `<p class="muted">No edits yet on this board. Use the chat box or quick-edit buttons on the left to modify the board and inspect a PR-style hardware diff.</p>`;
     return;
   }
-  let html = `<div class="card">
-    <h4>Hardware Diff (v${b.version - 1} &rarr; v${b.version})</h4>
+  let html = "";
+  if (pending) {
+    html += `<div class="card" style="border-color:#f59e0b;">
+      <h4>Pending Staged Edit (Preview v${pending.next_version})</h4>
+      <p class="muted">${escapeHtml(pending.instruction || "")}</p>
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button class="btn btn-sm btn-primary" id="btn-accept-diff">Accept Changes</button>
+        <button class="btn btn-sm" id="btn-reject-diff">Reject</button>
+      </div>
+    </div>`;
+  }
+  const fromVer = pending ? b.version : b.version - 1;
+  const toVer = pending ? pending.next_version : b.version;
+  html += `<div class="card">
+    <h4>Hardware Diff (v${fromVer} &rarr; v${toVer})</h4>
     <p>BOM Cost Delta: <strong>${d.bom_cost_delta_usd >= 0 ? "+" : ""}$${Number(d.bom_cost_delta_usd || 0).toFixed(3)}</strong>
     ($${Number(d.bom_cost_before_usd || 0).toFixed(2)} &rarr; $${Number(d.bom_cost_after_usd || 0).toFixed(2)})</p>
   </div>`;
@@ -285,10 +308,49 @@ function renderDiffPanel(b) {
   }
 
   $("tab-diff").innerHTML = html;
+  const acceptBtn = $("btn-accept-diff");
+  const rejectBtn = $("btn-reject-diff");
+  if (acceptBtn) acceptBtn.addEventListener("click", acceptPendingDiff);
+  if (rejectBtn) rejectBtn.addEventListener("click", rejectPendingDiff);
+}
+
+function renderHistoryPanel(b) {
+  const wrap = $("tab-history");
+  if (!wrap) return;
+  const versions = [...(b.versions || [])].reverse();
+  if (!versions.length) {
+    wrap.innerHTML = `<p class="muted">No version snapshots saved yet.</p>`;
+    return;
+  }
+  wrap.innerHTML = versions.map((v) => {
+    const isCurrent = Number(v.version) === Number(b.version);
+    return `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <div>
+        <strong>v${escapeHtml(v.version)}</strong> ${isCurrent ? '<span class="badge-basic">Current</span>' : ""}
+        <div class="decision-body">${escapeHtml(v.label || "Snapshot")}</div>
+        <div class="muted">${Number(v.component_count || 0)} parts · ${Number(v.net_count || 0)} nets</div>
+      </div>
+      ${isCurrent ? "" : `<button class="btn btn-xs" data-restore-ver="${escapeHtml(v.version)}">Restore</button>`}
+    </div>`;
+  }).join("");
+  wrap.querySelectorAll("[data-restore-ver]").forEach((btn) => {
+    btn.addEventListener("click", () => restoreVersion(Number(btn.dataset.restoreVer)));
+  });
 }
 
 function renderCanvas() {
   if (!state.board) return;
+  const svg = $("pcb-svg");
+  const wrap3d = $("preview-3d-wrap");
+  if (state.canvasMode === "3d") {
+    svg.classList.add("hidden");
+    wrap3d.classList.remove("hidden");
+    const img = $("preview-3d-img");
+    img.src = `/api/boards/${state.board.board_id}/render3d?side=${state.side3d}&v=${state.board.version}&t=${Date.now()}`;
+    return;
+  }
+  svg.classList.remove("hidden");
+  wrap3d.classList.add("hidden");
   if (state.canvasMode === "pcb") {
     renderPcbSvg(state.board.pcb_geometry);
   } else {
@@ -465,11 +527,87 @@ async function runEdit(instruction) {
         provider: $("provider-select").value,
         auto_route: $("opt-route").checked,
         opt_in_traces: $("opt-traces").checked,
+        staged: $("opt-stage") ? $("opt-stage").checked : false,
       }),
     });
     loadBoard(payload);
     // Switch inspector to Diff tab so user sees the PR-style hardware diff immediately
     switchInspectorTab("diff");
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    setBusy(false, "Edit Board");
+  }
+}
+
+async function acceptPendingDiff() {
+  if (!state.board || state.busy) return;
+  setBusy(true, "Edit Board");
+  try {
+    const payload = await apiFetch(`/api/boards/${state.board.board_id}/diff/accept`, { method: "POST" });
+    loadBoard(payload);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    setBusy(false, "Edit Board");
+  }
+}
+
+async function rejectPendingDiff() {
+  if (!state.board || state.busy) return;
+  setBusy(true, "Edit Board");
+  try {
+    const payload = await apiFetch(`/api/boards/${state.board.board_id}/diff/reject`, { method: "POST" });
+    loadBoard(payload);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    setBusy(false, "Edit Board");
+  }
+}
+
+async function restoreVersion(ver) {
+  if (!state.board || state.busy) return;
+  setBusy(true, "Edit Board");
+  try {
+    const payload = await apiFetch(`/api/boards/${state.board.board_id}/history/${ver}/restore`, { method: "POST" });
+    loadBoard(payload);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    setBusy(false, "Edit Board");
+  }
+}
+
+async function uploadKiCadZip(file) {
+  if (!file || state.busy) return;
+  setBusy(true, state.board ? "Edit Board" : "Build");
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch("/api/boards/upload-zip", { method: "POST", body: form });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Upload failed (${res.status})`);
+    loadBoard(data);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    setBusy(false, state.board ? "Edit Board" : "Build");
+  }
+}
+
+async function repositionComponent(ref, xMm, yMm) {
+  if (!state.board || state.busy) return;
+  setBusy(true, "Edit Board");
+  try {
+    const payload = await apiFetch(`/api/boards/${state.board.board_id}/reposition`, {
+      method: "POST",
+      body: JSON.stringify({
+        moves: [{ ref, x_mm: Number(xMm.toFixed(2)), y_mm: Number(yMm.toFixed(2)) }],
+        auto_route: $("opt-route").checked,
+      }),
+    });
+    loadBoard(payload);
   } catch (err) {
     alert(err.message);
   } finally {
@@ -552,9 +690,42 @@ function bindEvents() {
       btn.classList.add("active");
       state.canvasMode = btn.dataset.canvas;
       $("layer-toggles").classList.toggle("hidden", state.canvasMode !== "pcb");
+      if ($("controls-3d")) $("controls-3d").classList.toggle("hidden", state.canvasMode !== "3d");
       renderCanvas();
     });
   });
+
+  if ($("btn-upload-zip") && $("zip-upload-input")) {
+    $("btn-upload-zip").addEventListener("click", () => $("zip-upload-input").click());
+    $("zip-upload-input").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) uploadKiCadZip(f);
+      e.target.value = "";
+    });
+  }
+
+  if ($("btn-3d-top") && $("btn-3d-bottom")) {
+    $("btn-3d-top").addEventListener("click", () => {
+      state.side3d = "top";
+      $("btn-3d-top").classList.add("active");
+      $("btn-3d-bottom").classList.remove("active");
+      renderCanvas();
+    });
+    $("btn-3d-bottom").addEventListener("click", () => {
+      state.side3d = "bottom";
+      $("btn-3d-bottom").classList.add("active");
+      $("btn-3d-top").classList.remove("active");
+      renderCanvas();
+    });
+  }
+
+  if ($("btn-drag-parts")) {
+    $("btn-drag-parts").addEventListener("click", () => {
+      state.dragPartsMode = !state.dragPartsMode;
+      $("btn-drag-parts").textContent = state.dragPartsMode ? "Drag Parts: ON" : "Drag Parts: OFF";
+      $("btn-drag-parts").classList.toggle("btn-primary", state.dragPartsMode);
+    });
+  }
 
   document.querySelectorAll(".inspector-tabs .tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchInspectorTab(btn.dataset.tab));
@@ -571,12 +742,40 @@ function bindEvents() {
 
   const svg = $("pcb-svg");
   svg.addEventListener("mousedown", (e) => {
-    if (state.canvasMode !== "pcb") return;
+    if (state.canvasMode !== "pcb" || !state.board) return;
+    if (state.dragPartsMode) {
+      const compEl = e.target.closest("[data-comp]");
+      if (compEl && compEl.dataset.comp) {
+        const c = (state.board.pcb_geometry.components || []).find((x) => x.ref === compEl.dataset.comp);
+        if (c) {
+          state.draggingComp = {
+            ref: c.ref,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            origX: Number(c.x_mm ?? c.x ?? 0),
+            origY: Number(c.y_mm ?? c.y ?? 0),
+            curX: Number(c.x_mm ?? c.x ?? 0),
+            curY: Number(c.y_mm ?? c.y ?? 0),
+          };
+          return;
+        }
+      }
+    }
     state.dragging = true;
     state.dragStart = { x: e.clientX, y: e.clientY };
   });
-  window.addEventListener("mouseup", () => { state.dragging = false; });
+  window.addEventListener("mouseup", () => {
+    if (state.draggingComp) {
+      const moved = state.draggingComp;
+      state.draggingComp = null;
+      if (Math.hypot(moved.curX - moved.origX, moved.curY - moved.origY) >= 0.5) {
+        repositionComponent(moved.ref, moved.curX, moved.curY);
+      }
+    }
+    state.dragging = false;
+  });
   svg.addEventListener("click", (e) => {
+    if (state.dragPartsMode) return;
     const netEl = e.target.closest("[data-net]");
     if (netEl && netEl.dataset.net) {
       state.highlightedNet = state.highlightedNet === netEl.dataset.net ? null : netEl.dataset.net;
@@ -585,6 +784,24 @@ function bindEvents() {
   });
 
   svg.addEventListener("mousemove", (e) => {
+    if (state.draggingComp && state.canvasMode === "pcb" && state.board) {
+      const rect = svg.getBoundingClientRect();
+      const geom = state.board.pcb_geometry;
+      const bw = geom.board_width_mm || geom.width_mm || 50;
+      const bh = geom.board_height_mm || geom.height_mm || 40;
+      const scale = (bw + 12) / (rect.width * state.zoom || 1);
+      const dx = (e.clientX - state.draggingComp.startClientX) * scale;
+      const dy = (e.clientY - state.draggingComp.startClientY) * scale;
+      state.draggingComp.curX = Math.max(2, Math.min(bw - 2, state.draggingComp.origX + dx));
+      state.draggingComp.curY = Math.max(2, Math.min(bh - 2, state.draggingComp.origY + dy));
+      const tip = $("pcb-tooltip");
+      const stageRect = $("canvas-stage").getBoundingClientRect();
+      tip.style.left = `${e.clientX - stageRect.left + 12}px`;
+      tip.style.top = `${e.clientY - stageRect.top + 12}px`;
+      tip.innerHTML = `<strong>Moving ${escapeHtml(state.draggingComp.ref)}</strong><br/>x=${state.draggingComp.curX.toFixed(1)} mm, y=${state.draggingComp.curY.toFixed(1)} mm`;
+      tip.classList.remove("hidden");
+      return;
+    }
     if (state.dragging && state.canvasMode === "pcb" && state.board) {
       const rect = svg.getBoundingClientRect();
       const geom = state.board.pcb_geometry;

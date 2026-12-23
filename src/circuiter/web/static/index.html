@@ -39,9 +39,13 @@
     <section class="panel panel-left">
       <div class="panel-header">
         <span>Design &amp; Edit Chat</span>
-        <select id="board-select" class="select-sm" title="Switch recent board">
-          <option value="">New Board</option>
-        </select>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn btn-xs" id="btn-upload-zip" title="Upload a zipped KiCad 8 project (.kicad_sch + .kicad_pcb)">Upload .zip</button>
+          <input type="file" id="zip-upload-input" accept=".zip" class="hidden" />
+          <select id="board-select" class="select-sm" title="Switch recent board">
+            <option value="">New Board</option>
+          </select>
+        </div>
       </div>
 
       <div class="chat-feed" id="chat-feed">
@@ -72,6 +76,7 @@
             <option value="gemini">Gemini</option>
           </select>
           <label class="toggle"><input type="checkbox" id="opt-route" checked /> Auto-route</label>
+          <label class="toggle" title="Preview edits as a Hardware Diff with Accept/Reject before committing"><input type="checkbox" id="opt-stage" /> Stage diff</label>
           <label class="toggle" title="Off by default: only logs verified traces when you explicitly opt in"><input type="checkbox" id="opt-traces" /> Opt-in traces</label>
         </div>
         <div class="prompt-row">
@@ -85,14 +90,21 @@
     <section class="panel panel-center">
       <div class="panel-header canvas-toolbar">
         <div class="view-tabs">
-          <button class="tab-btn active" data-canvas="pcb">2-Layer PCB</button>
-          <button class="tab-btn" data-canvas="schematic">Block Schematic</button>
+          <button class="tab-btn active" data-canvas="pcb">2D PCB</button>
+          <button class="tab-btn" data-canvas="3d">3D Preview</button>
+          <button class="tab-btn" data-canvas="schematic">Schematic</button>
         </div>
         <div class="layer-toggles" id="layer-toggles">
           <label class="layer-pill layer-fcu"><input type="checkbox" id="lyr-fcu" checked /> F.Cu</label>
           <label class="layer-pill layer-bcu"><input type="checkbox" id="lyr-bcu" checked /> B.Cu</label>
           <label class="layer-pill"><input type="checkbox" id="lyr-pads" checked /> Pads</label>
           <label class="layer-pill"><input type="checkbox" id="lyr-silk" checked /> Silk</label>
+          <button class="btn btn-xs" id="btn-drag-parts" title="Drag footprints on the 2D PCB to reposition and auto re-route">Drag Parts: OFF</button>
+        </div>
+        <div class="layer-toggles hidden" id="controls-3d">
+          <button class="btn btn-xs active" id="btn-3d-top">Top 3D</button>
+          <button class="btn btn-xs" id="btn-3d-bottom">Bottom 3D</button>
+          <a class="btn btn-xs disabled" id="dl-glb" href="#" download>3D .glb</a>
         </div>
         <div class="zoom-controls">
           <button class="btn btn-xs" id="zoom-out">-</button>
@@ -103,6 +115,9 @@
 
       <div class="canvas-stage" id="canvas-stage">
         <svg id="pcb-svg" class="pcb-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="preview-3d-wrap" class="hidden" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:12px;">
+          <img id="preview-3d-img" alt="3D PCB Preview" style="max-width:100%;max-height:100%;border-radius:10px;border:1px solid #1e293b;" />
+        </div>
         <div class="canvas-overlay" id="canvas-empty">
           <div class="canvas-empty-card">
             <div class="canvas-empty-title">No board loaded yet</div>
@@ -121,8 +136,9 @@
     <section class="panel panel-right">
       <div class="panel-header inspector-tabs">
         <button class="tab-btn active" data-tab="why">Why</button>
-        <button class="tab-btn" data-tab="bom">JLCPCB BOM</button>
+        <button class="tab-btn" data-tab="bom">BOM</button>
         <button class="tab-btn" data-tab="diff">Diff</button>
+        <button class="tab-btn" data-tab="history">History</button>
         <button class="tab-btn" data-tab="code">Code</button>
       </div>
 
@@ -147,6 +163,10 @@
 
         <div class="tab-pane" id="tab-diff">
           <p class="muted">Make an edit to your board to inspect a PR-style hardware diff (components added/changed, net updates, BOM cost delta, and risk flags).</p>
+        </div>
+
+        <div class="tab-pane" id="tab-history">
+          <p class="muted">Board versions appear here as you design, edit, or reposition components. Restore any previous version with one click.</p>
         </div>
 
         <div class="tab-pane" id="tab-code">
