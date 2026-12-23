@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from circuiter.ir.schema import CircuitIR
 from circuiter.kicad.cli import export_gerbers
+from circuiter.kicad.generator import _safe_project_stem
 from circuiter.pcb.placement import BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
 
 
@@ -132,7 +133,7 @@ def export_jlcpcb_fab_package(
     if not pcb.exists():
         raise FileNotFoundError(f"PCB file not found: {pcb}")
 
-    root = Path(out_dir)
+    root = Path(out_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     gerber_dir = root / "gerbers"
 
@@ -142,7 +143,17 @@ def export_jlcpcb_fab_package(
     )
     drill_files = _export_excellon_drill(pcb, gerber_dir)
 
-    archive_path = root / (zip_name or f"{ir.project_name}_gerbers.zip")
+    if zip_name is not None:
+        if "/" in zip_name or "\\" in zip_name or ".." in zip_name or not zip_name.strip():
+            raise ValueError(f"Invalid zip_name {zip_name!r}: must be a plain filename inside out_dir.")
+        archive_filename = zip_name.strip()
+    else:
+        archive_filename = f"{_safe_project_stem(ir.project_name)}_gerbers.zip"
+
+    archive_path = (root / archive_filename).resolve()
+    if archive_path.parent != root:
+        raise ValueError(f"Archive path {archive_path} escapes output directory {root}.")
+
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for f in sorted(set(gerber_files) | set(drill_files)):
             zf.write(f, arcname=f.name)
