@@ -93,6 +93,12 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **Net-class trace widths & Freerouting (`src/circuiter/pcb/router.py`):** Power and ground rails (`GND`, `3V3`, `5V`, `VBUS*`, etc.) route at wider copper (`0.40 mm` default) with track-to-track clearance halo tracking (`trace_occ`), while signal nets route at `0.25 mm`, verified with `0` DRC layout errors against KiCad 8.0.9. Supports `freerouting` binary or `FREEROUTING_JAR` with automatic fallback to A*.
 - **4-layer JLCPCB Gerber export (`src/circuiter/kicad/cli.py`, `src/circuiter/pcb/fab_export.py`):** Auto-detects 4-layer boards and exports `In1.Cu`/`In2.Cu` inner copper layers + paste layers alongside outer copper, masks, silkscreen, Edge.Cuts, and Excellon drills into `<project>_gerbers.zip`.
 
+### 14. How Day 10's Interactive Studio, Version History & 3D Preview Work
+- **KiCad `.zip` Upload (`POST /api/boards/upload-zip`):** Validates archive members against path traversal and size caps, parses `.kicad_sch`/`.kicad_pcb` into `CircuitIR` while preserving original PCB layout, runs ERC/DRC + datasheet checks, and loads the board directly into Studio.
+- **Drag-to-Reposition & Re-Route (`POST /api/boards/{id}/reposition`):** Syncs existing component placements, applies dragged coordinates clamped inside board bounds, regenerates KiCad files, and re-runs copper autorouting + DRC.
+- **Staged Hardware Diffs & Version History (`/edit?staged`, `/diff/accept`, `/diff/reject`, `/history`, `/history/{v}/restore`):** Lets users preview edits with a PR-style Hardware Diff before committing, snapshots every revision under `versions/v<N>/`, and supports one-click non-destructive restore.
+- **3D PCB Preview & GLB Export (`src/circuiter/pcb/render3d.py`, `/render3d`, `/model.glb`):** Uses `kicad-cli pcb render` on KiCad 9+ with a zero-GPU isometric 3D SVG renderer fallback (Top/Bottom views with extruded FR-4, copper pours, ENIG pads, and 3D component packages), plus real KiCad 8 `.glb` 3D model download via `kicad-cli pcb export glb`.
+
 
 
 

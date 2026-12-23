@@ -240,3 +240,55 @@ def export_gerbers(
         if proc.returncode != 0:
             raise RuntimeError(f"kicad-cli gerber export failed: {proc.stderr or proc.stdout}")
     return target
+
+
+def export_glb(pcb_path: str | Path, out_glb: str | Path) -> Path:
+    """Export a 3D binary GLTF (.glb) model of the PCB via `kicad-cli pcb export glb`."""
+    binary = _require_kicad_cli()
+    out = Path(out_glb)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [binary, "pcb", "export", "glb", "-o", str(out), str(pcb_path)]
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0 or not out.exists():
+        raise RuntimeError(f"kicad-cli glb export failed: {proc.stderr or proc.stdout}")
+    return out
+
+
+def render_pcb_3d_png(
+    pcb_path: str | Path,
+    out_png: str | Path,
+    *,
+    side: str = "top",
+    width: int = 900,
+    height: int = 600,
+) -> Optional[Path]:
+    """Render a photorealistic 3D PNG via `kicad-cli pcb render` (KiCad 9+).
+
+    Returns None gracefully on KiCad 8.0.x builds that do not ship `pcb render`.
+    """
+    binary = find_kicad_cli()
+    if not binary:
+        return None
+    out = Path(out_png)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    side_arg = "bottom" if side.lower() == "bottom" else "top"
+    cmd = [
+        binary,
+        "pcb",
+        "render",
+        "--side",
+        side_arg,
+        "--width",
+        str(width),
+        "--height",
+        str(height),
+        "--background",
+        "opaque",
+        "-o",
+        str(out),
+        str(pcb_path),
+    ]
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode == 0 and out.exists():
+        return out
+    return None

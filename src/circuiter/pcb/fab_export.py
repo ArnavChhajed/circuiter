@@ -40,6 +40,129 @@ class FabPackage(BaseModel):
     layers: int = 2
 
 
+def _csv_safe(value: str) -> str:
+    """Neutralize spreadsheet formula prefixes (`=`, `+`, `-`, `@`, tab, CR) in exported CSV cells."""
+    if value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def _arc_bounds(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+) -> tuple[list[float], list[float]]:
+    """Compute x/y sample points including cardinal axis extrema along a 3-point KiCad `gr_arc`."""
+    import math
+
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = p3
+    xs = [x1, x2, x3]
+    ys = [y1, y2, y3]
+    d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+    if abs(d) < 1e-9:
+        return xs, ys
+    ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / d
+    uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / d
+    r = math.hypot(x1 - ux, y1 - uy)
+
+    def _norm(a: float) -> float:
+        return a % (2.0 * math.pi)
+
+    a1 = _norm(math.atan2(y1 - uy, x1 - ux))
+    a2 = _norm(math.atan2(y2 - uy, x2 - ux))
+    a3 = _norm(math.atan2(y3 - uy, x3 - ux))
+    ccw_span = _norm(a3 - a1)
+    ccw_mid = _norm(a2 - a1)
+    is_ccw = ccw_mid <= ccw_span + 1e-9
+
+    for ang, px, py in (
+        (0.0, ux + r, uy),
+        (math.pi / 2.0, ux, uy + r),
+        (math.pi, ux - r, uy),
+        (1.5 * math.pi, ux, uy - r),
+    ):
+        if is_ccw:
+            if _norm(ang - a1) <= ccw_span + 1e-9:
+                xs.append(px)
+                ys.append(py)
+        else:
+            cw_span = _norm(a1 - a3)
+            if _norm(a1 - ang) <= cw_span + 1e-9:
+                xs.append(px)
+                ys.append(py)
+    return xs, ys
+
+
+def detect_pcb_bounds(pcb_path: str | Path) -> Optional[tuple[float, float, float, float]]:
+    """Return `(min_x, min_y, max_x, max_y)` of the `Edge.Cuts` outline in `.kicad_pcb`, or None."""
+    p = Path(pcb_path)
+    if not p.exists():
+        return None
+    tree = parse_sexpr(p.read_text(encoding="utf-8"))
+    if not isinstance(tree, list):
+        return None
+
+    xs: list[float] = []
+    ys: list[float] = []
+    for tag in ("gr_rect", "gr_line"):
+        for node in find_children(tree, tag):
+            layer = find_child(node, "layer")
+            if not (layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts"):
+                continue
+            for pt_tag in ("start", "end"):
+                pt = find_child(node, pt_tag)
+                if pt and len(pt) >= 3:
+                    try:
+                        xs.append(float(pt[1]))
+                        ys.append(float(pt[2]))
+                    except ValueError:
+                        pass
+    for node in find_children(tree, "gr_arc"):
+        layer = find_child(node, "layer")
+        if not (layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts"):
+            continue
+        st = find_child(node, "start")
+        md = find_child(node, "mid")
+        en = find_child(node, "end")
+        if st and md and en and len(st) >= 3 and len(md) >= 3 and len(en) >= 3:
+            try:
+                axs, ays = _arc_bounds(
+                    (float(st[1]), float(st[2])),
+                    (float(md[1]), float(md[2])),
+                    (float(en[1]), float(en[2])),
+                )
+                xs.extend(axs)
+                ys.extend(ays)
+            except ValueError:
+                pass
+    for node in find_children(tree, "gr_poly"):
+        layer = find_child(node, "layer")
+        if not (layer and len(layer) >= 2 and str(layer[1]) == "Edge.Cuts"):
+            continue
+        pts = find_child(node, "pts")
+        if pts:
+            for xy in find_children(pts, "xy"):
+                if len(xy) >= 3:
+                    try:
+                        xs.append(float(xy[1]))
+                        ys.append(float(xy[2]))
+                    except ValueError:
+                        pass
+    if xs and ys:
+        return (min(xs), min(ys), max(xs), max(ys))
+    return None
+
+
+def detect_pcb_origin(pcb_path: str | Path) -> tuple[float, float]:
+    """Detect the top-left (min_x, min_y) Edge.Cuts board origin from `.kicad_pcb`."""
+    bounds = detect_pcb_bounds(pcb_path)
+    if bounds is not None:
+        return (bounds[0], bounds[1])
+    return (BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM)
+
+
 def export_jlcpcb_bom(ir: CircuitIR, out_csv: str | Path) -> Path:
     """Write a JLCPCB-formatted grouped BOM CSV (`Comment,Designator,Footprint,LCSC Part #`)."""
     out_path = Path(out_csv)
@@ -54,7 +177,14 @@ def export_jlcpcb_bom(ir: CircuitIR, out_csv: str | Path) -> Path:
         writer = csv.writer(fh)
         writer.writerow(["Comment", "Designator", "Footprint", "LCSC Part #"])
         for (val, fp, lcsc), refs in sorted(grouped.items(), key=lambda kv: kv[1][0]):
-            writer.writerow([val, ",".join(sorted(refs)), fp, lcsc])
+            writer.writerow(
+                [
+                    _csv_safe(val),
+                    _csv_safe(",".join(sorted(refs))),
+                    _csv_safe(fp),
+                    _csv_safe(lcsc),
+                ]
+            )
 
     return out_path
 
@@ -63,10 +193,18 @@ def export_jlcpcb_cpl(
     ir: CircuitIR,
     out_csv: str | Path,
     *,
-    origin_x_mm: float = BOARD_ORIGIN_X_MM,
-    origin_y_mm: float = BOARD_ORIGIN_Y_MM,
+    origin_x_mm: Optional[float] = None,
+    origin_y_mm: Optional[float] = None,
+    pcb_path: Optional[str | Path] = None,
 ) -> Path:
     """Write a JLCPCB-formatted Pick-and-Place CPL CSV with mm coordinates relative to board origin."""
+    if origin_x_mm is None or origin_y_mm is None:
+        det_x, det_y = detect_pcb_origin(pcb_path) if pcb_path is not None else (BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM)
+        ox = det_x if origin_x_mm is None else origin_x_mm
+        oy = det_y if origin_y_mm is None else origin_y_mm
+    else:
+        ox, oy = origin_x_mm, origin_y_mm
+
     out_path = Path(out_csv)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -74,14 +212,14 @@ def export_jlcpcb_cpl(
         writer = csv.writer(fh)
         writer.writerow(["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"])
         for comp in sorted(ir.components, key=lambda c: c.ref):
-            mid_x = round((comp.x_mm if comp.x_mm is not None else origin_x_mm) - origin_x_mm, 3)
-            mid_y = round((comp.y_mm if comp.y_mm is not None else origin_y_mm) - origin_y_mm, 3)
+            mid_x = round((comp.x_mm if comp.x_mm is not None else ox) - ox, 3)
+            mid_y = round((comp.y_mm if comp.y_mm is not None else oy) - oy, 3)
             layer = "bottom" if (comp.pads and all(p.layer == "B.Cu" for p in comp.pads)) else "top"
             writer.writerow(
                 [
-                    comp.ref,
-                    comp.value,
-                    comp.footprint,
+                    _csv_safe(comp.ref),
+                    _csv_safe(comp.value),
+                    _csv_safe(comp.footprint),
                     f"{mid_x:.3f}mm",
                     f"{mid_y:.3f}mm",
                     f"{comp.rotation_deg:.1f}",
@@ -195,7 +333,7 @@ def export_jlcpcb_fab_package(
 
     synced_ir = _sync_placements_from_pcb(ir, pcb)
     bom_path = export_jlcpcb_bom(synced_ir, root / "bom_jlcpcb.csv")
-    cpl_path = export_jlcpcb_cpl(synced_ir, root / "cpl_jlcpcb.csv")
+    cpl_path = export_jlcpcb_cpl(synced_ir, root / "cpl_jlcpcb.csv", pcb_path=pcb)
 
     with bom_path.open("r", encoding="utf-8") as fh:
         bom_lines = max(sum(1 for _ in fh) - 1, 0)

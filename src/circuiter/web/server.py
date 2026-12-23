@@ -14,6 +14,7 @@ Exposes REST endpoints for:
 from __future__ import annotations
 
 import datetime as _dt
+import io
 import json
 import math
 import re
@@ -21,29 +22,44 @@ import shutil
 import subprocess
 import threading
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from circuiter.agent.explainer import explain_circuit_markdown
 from circuiter.agent.loop import CircuitAgent
 from circuiter.checks.datasheet import run_datasheet_checks
 from circuiter.data.traces import TraceLogger
 from circuiter.ir.schema import CircuitIR
-from circuiter.kicad.cli import _require_kicad_cli, find_kicad_cli, run_drc
+from circuiter.kicad.cli import (
+    _require_kicad_cli,
+    export_glb,
+    find_kicad_cli,
+    render_pcb_3d_png,
+    run_drc,
+    run_erc,
+)
+from circuiter.kicad.generator import generate_kicad_project
+from circuiter.kicad.parser import parse_kicad_project
 from circuiter.kicad.sexpr import find_child as find_first, find_children as find_all, parse_sexpr
 from circuiter.parts.jlcsearch import JLCSearchClient
 from circuiter.parts.verified_library import list_verified_parts
 from circuiter.pcb.fab_export import (
     _sync_placements_from_pcb,
+    detect_pcb_bounds,
+    detect_pcb_origin,
     export_jlcpcb_bom,
     export_jlcpcb_cpl,
     export_jlcpcb_fab_package,
 )
+from circuiter.pcb.placement import BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
+from circuiter.pcb.render3d import render_pcb_isometric_svg
 from circuiter.pcb.router import route_pcb as autoroute_pcb
 
 _BOARD_ID_RE = re.compile(r"^[a-f0-9]{12}$")
@@ -64,6 +80,19 @@ class EditRequest(BaseModel):
     model: Optional[str] = None
     auto_route: bool = Field(default=True)
     opt_in_traces: bool = Field(default=False)
+    staged: bool = Field(default=False)
+
+
+class ComponentMove(BaseModel):
+    ref: str = Field(..., min_length=1, max_length=32)
+    x_mm: float = Field(..., ge=0.0, le=500.0)
+    y_mm: float = Field(..., ge=0.0, le=500.0)
+    rotation_deg: Optional[float] = None
+
+
+class RepositionRequest(BaseModel):
+    moves: list[ComponentMove] = Field(..., min_length=1, max_length=100)
+    auto_route: bool = Field(default=True)
 
 
 def _validate_board_id(board_id: str) -> str:
@@ -84,6 +113,260 @@ def _serialize_verif(rep: Any) -> Optional[dict[str, Any]]:
         "warning_count": int(getattr(rep, "warning_count", 0)),
         "violations": list(getattr(rep, "violations", [])),
     }
+
+
+def _strip_routed_copper_from_pcb(pcb_text: str, moved_refs: set[str]) -> str:
+    """Remove top-level `(segment ...)` and `(via ...)` blocks on moved nets or intersecting moved pads."""
+    tree = parse_sexpr(pcb_text)
+    affected_net_ids: set[int] = set()
+    # (cx, cy, radius_mm, is_thru_hole, copper_layers)
+    moved_pads: list[tuple[float, float, float, bool, set[str]]] = []
+    if isinstance(tree, list):
+        for fp in find_all(tree, "footprint"):
+            ref = ""
+            for prop in find_all(fp, "property"):
+                if len(prop) >= 3 and str(prop[1]) == "Reference":
+                    ref = str(prop[2])
+                    break
+            if not ref:
+                for fpt in find_all(fp, "fp_text"):
+                    if len(fpt) >= 3 and str(fpt[1]) == "reference":
+                        ref = str(fpt[2])
+                        break
+            if ref not in moved_refs:
+                continue
+            fp_at = find_first(fp, "at")
+            fx = float(fp_at[1]) if (fp_at and len(fp_at) >= 3) else 0.0
+            fy = float(fp_at[2]) if (fp_at and len(fp_at) >= 3) else 0.0
+            frot = float(fp_at[3]) if (fp_at and len(fp_at) >= 4) else 0.0
+            rad = math.radians(-frot)
+            cos_r, sin_r = math.cos(rad), math.sin(rad)
+            for pad in find_all(fp, "pad"):
+                net_node = find_first(pad, "net")
+                if net_node and len(net_node) >= 2:
+                    try:
+                        nid = int(net_node[1])
+                        if nid > 0:
+                            affected_net_ids.add(nid)
+                    except ValueError:
+                        pass
+                pat = find_first(pad, "at")
+                psz = find_first(pad, "size")
+                players = find_first(pad, "layers")
+                if pat and psz and len(pat) >= 3 and len(psz) >= 3:
+                    lx, ly = float(pat[1]), float(pat[2])
+                    px = fx + lx * cos_r - ly * sin_r
+                    py = fy + lx * sin_r + ly * cos_r
+                    radius = max(float(psz[1]), float(psz[2])) / 2.0 + 0.6
+                    layer_tokens = [str(tok) for tok in players[1:]] if players else ["F.Cu"]
+                    is_thru = "*.Cu" in layer_tokens or (len(pad) >= 3 and str(pad[2]) == "thru_hole")
+                    cu_layers = {t for t in layer_tokens if t.endswith(".Cu") and t != "*.Cu"}
+                    if not cu_layers and not is_thru:
+                        cu_layers = {"F.Cu"}
+                    moved_pads.append((px, py, radius, is_thru, cu_layers))
+
+        def _point_to_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+            dx, dy = x2 - x1, y2 - y1
+            len_sq = dx * dx + dy * dy
+            if len_sq <= 1e-12:
+                return math.hypot(px - x1, py - y1)
+            t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
+            return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+        if moved_pads:
+            for seg in find_all(tree, "segment"):
+                st = find_first(seg, "start")
+                en = find_first(seg, "end")
+                nt = find_first(seg, "net")
+                ly = find_first(seg, "layer")
+                wd = find_first(seg, "width")
+                if st and en and nt and len(st) >= 3 and len(en) >= 3 and len(nt) >= 2:
+                    seg_layer = str(ly[1]) if (ly and len(ly) >= 2) else "F.Cu"
+                    seg_half_w = (float(wd[1]) / 2.0) if (wd and len(wd) >= 2) else 0.125
+                    x1, y1, x2, y2 = float(st[1]), float(st[2]), float(en[1]), float(en[2])
+                    for px, py, radius, is_thru, cu_layers in moved_pads:
+                        if not is_thru and seg_layer not in cu_layers:
+                            continue
+                        if _point_to_seg_dist(px, py, x1, y1, x2, y2) <= (radius + seg_half_w):
+                            try:
+                                nid = int(nt[1])
+                                if nid > 0:
+                                    affected_net_ids.add(nid)
+                            except ValueError:
+                                pass
+                            break
+            for via in find_all(tree, "via"):
+                at = find_first(via, "at")
+                nt = find_first(via, "net")
+                sz = find_first(via, "size")
+                if at and nt and len(at) >= 3 and len(nt) >= 2:
+                    vx, vy = float(at[1]), float(at[2])
+                    via_r = (float(sz[1]) / 2.0) if (sz and len(sz) >= 2) else 0.3
+                    for px, py, radius, _is_thru, _cu_layers in moved_pads:
+                        if math.hypot(px - vx, py - vy) <= (radius + via_r):
+                            try:
+                                nid = int(nt[1])
+                                if nid > 0:
+                                    affected_net_ids.add(nid)
+                            except ValueError:
+                                pass
+                            break
+
+    if not affected_net_ids:
+        return pcb_text
+
+    def _block_net_id(block: str) -> Optional[int]:
+        parsed = parse_sexpr(block)
+        if not isinstance(parsed, list):
+            return None
+        net_node = find_first(parsed, "net")
+        if net_node and len(net_node) >= 2:
+            try:
+                return int(net_node[1])
+            except ValueError:
+                return None
+        return None
+
+    n = len(pcb_text)
+    res: list[str] = []
+    cursor = 0
+    i = 0
+    in_str = False
+    esc = False
+    depth = 0
+    cand_start: Optional[int] = None
+    while i < n:
+        ch = pcb_text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            if cand_start is None and depth == 2:
+                head = pcb_text[i : i + 10]
+                if head.startswith(("(segment ", "(segment\n", "(segment\t", "(via ", "(via\n", "(via\t")):
+                    cand_start = i
+        elif ch == ")":
+            if cand_start is not None and depth == 2:
+                block = pcb_text[cand_start : i + 1]
+                if _block_net_id(block) in affected_net_ids:
+                    res.append(pcb_text[cursor:cand_start])
+                    cursor = i + 1
+                cand_start = None
+            depth -= 1
+        i += 1
+    res.append(pcb_text[cursor:])
+    return "".join(res)
+
+
+def _patch_footprint_positions_in_pcb(
+    pcb_text: str,
+    moves: dict[str, tuple[float, float, Optional[float]]],
+) -> str:
+    """Update top-level `(at X Y [ROT])` inside moved `(footprint ...)` blocks without rewriting the project."""
+
+    def _rewrite_fp(block: str) -> str:
+        tree = parse_sexpr(block)
+        if not isinstance(tree, list) or not tree or tree[0] != "footprint":
+            return block
+        ref = ""
+        for prop in find_all(tree, "property"):
+            if len(prop) >= 3 and str(prop[1]) == "Reference":
+                ref = str(prop[2])
+                break
+        if not ref:
+            for fpt in find_all(tree, "fp_text"):
+                if len(fpt) >= 3 and str(fpt[1]) == "reference":
+                    ref = str(fpt[2])
+                    break
+        if ref not in moves:
+            return block
+        nx, ny, nrot = moves[ref]
+        # Locate the footprint's direct child `(at ...)` at depth 1 inside `block`
+        d = 0
+        s_flag = False
+        e_flag = False
+        at_start = None
+        at_end = None
+        for idx, ch in enumerate(block):
+            if s_flag:
+                if e_flag:
+                    e_flag = False
+                elif ch == "\\":
+                    e_flag = True
+                elif ch == '"':
+                    s_flag = False
+                continue
+            if ch == '"':
+                s_flag = True
+            elif ch == "(":
+                d += 1
+                if d == 2 and block[idx : idx + 4] in ("(at ", "(at\t", "(at\n"):
+                    at_start = idx
+            elif ch == ")":
+                if d == 2 and at_start is not None:
+                    at_end = idx + 1
+                    break
+                d -= 1
+        if at_start is None or at_end is None:
+            return block
+        old_at = parse_sexpr(block[at_start:at_end])
+        rot = nrot
+        if rot is None and isinstance(old_at, list) and len(old_at) >= 4:
+            try:
+                rot = float(old_at[3])
+            except ValueError:
+                rot = 0.0
+        new_at = f"(at {nx:.3f} {ny:.3f} {rot:.1f})" if rot is not None else f"(at {nx:.3f} {ny:.3f})"
+        return block[:at_start] + new_at + block[at_end:]
+
+    n = len(pcb_text)
+    res: list[str] = []
+    cursor = 0
+    i = 0
+    in_str = False
+    esc = False
+    depth = 0
+    fp_start: Optional[int] = None
+    while i < n:
+        ch = pcb_text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            if fp_start is None and depth == 2 and pcb_text[i : i + 11] in ("(footprint ", "(footprint\n", "(footprint\t"):
+                fp_start = i
+        elif ch == ")":
+            if fp_start is not None and depth == 2:
+                res.append(pcb_text[cursor:fp_start])
+                res.append(_rewrite_fp(pcb_text[fp_start : i + 1]))
+                cursor = i + 1
+                fp_start = None
+            depth -= 1
+        i += 1
+    res.append(pcb_text[cursor:])
+    return "".join(res)
 
 
 def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
@@ -109,20 +392,12 @@ def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
                 except ValueError:
                     pass
 
-        # Board outline bounds from gr_rect on Edge.Cuts
-        for rect in find_all(tree, "gr_rect"):
-            layer = find_first(rect, "layer")
-            if layer and len(layer) >= 2 and layer[1] == "Edge.Cuts":
-                st = find_first(rect, "start")
-                en = find_first(rect, "end")
-                if st and en and len(st) >= 3 and len(en) >= 3:
-                    x1, y1 = float(st[1]), float(st[2])
-                    x2, y2 = float(en[1]), float(en[2])
-                    origin_x = min(x1, x2)
-                    origin_y = min(y1, y2)
-                    width_mm = abs(x2 - x1)
-                    height_mm = abs(y2 - y1)
-                    break
+        # Board outline bounds across rect, line, polygon, and curved arc Edge.Cuts
+        bounds = detect_pcb_bounds(pcb_path)
+        if bounds is not None:
+            origin_x, origin_y, max_x, max_y = bounds
+            width_mm = max(max_x - origin_x, 1.0)
+            height_mm = max(max_y - origin_y, 1.0)
 
         # Footprints + absolute rotated pad coordinates
         for fp in find_all(tree, "footprint"):
@@ -315,7 +590,7 @@ def create_app(
             fab_dir.mkdir(parents=True, exist_ok=True)
             export_jlcpcb_bom(ir, fab_dir / "bom_jlcpcb.csv")
             synced_ir = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir
-            export_jlcpcb_cpl(synced_ir, fab_dir / "cpl_jlcpcb.csv")
+            export_jlcpcb_cpl(synced_ir, fab_dir / "cpl_jlcpcb.csv", pcb_path=pcb_path if pcb_path.exists() else None)
             return None
         return export_jlcpcb_fab_package(ir, pcb_path, fab_dir)
 
@@ -356,6 +631,41 @@ def create_app(
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
+    def _save_snapshot(board_id: str, state: dict[str, Any], label: str) -> None:
+        bdir = _board_dir(board_id)
+        ver = int(state.get("version", 1))
+        ir_data = state["ir"]
+        proj_name = ir_data.get("project_name", "board")
+        vdir = bdir / "versions" / f"v{ver}"
+        vdir.mkdir(parents=True, exist_ok=True)
+        for fname in (
+            f"{proj_name}.kicad_pro",
+            f"{proj_name}.kicad_sch",
+            f"{proj_name}.kicad_pcb",
+            f"{proj_name}.circuiter.json",
+            "EXPLANATION.md",
+            "builder_code.py",
+        ):
+            src = bdir / fname
+            if src.exists():
+                (vdir / fname).write_bytes(src.read_bytes())
+        snap_state = {k: v for k, v in state.items() if k not in {"versions", "pending_edit"}}
+        (vdir / "state.json").write_text(json.dumps(snap_state, indent=2) + "\n", encoding="utf-8")
+        versions = [v for v in list(state.get("versions", [])) if v.get("version") != ver]
+        versions.append(
+            {
+                "version": ver,
+                "label": label,
+                "timestamp": state.get("updated_at") or _dt.datetime.now(tz=_dt.timezone.utc).isoformat(),
+                "component_count": len(ir_data.get("components", [])),
+                "net_count": len(ir_data.get("nets", [])),
+                "erc_errors": (state.get("erc") or {}).get("error_count"),
+                "drc_errors": (state.get("drc") or {}).get("error_count"),
+            }
+        )
+        versions.sort(key=lambda x: int(x.get("version", 0)))
+        state["versions"] = versions
+
     def _build_board_payload(board_id: str, state: dict[str, Any]) -> dict[str, Any]:
         bdir = _board_dir(board_id)
         ir = CircuitIR.model_validate(state["ir"])
@@ -374,6 +684,8 @@ def create_app(
             "datasheet_report": state.get("datasheet_report"),
             "route_stats": state.get("route_stats"),
             "diff": state.get("diff"),
+            "pending_edit": state.get("pending_edit"),
+            "versions": state.get("versions", []),
             "explanation_md": state.get("explanation_md", ""),
             "builder_code": state.get("builder_code", ""),
             "history": state.get("history", []),
@@ -497,6 +809,200 @@ def create_app(
                 },
             ],
         }
+        _save_snapshot(board_id, state, f"Designed: {req.prompt[:60]}")
+        _save_state(board_id, state)
+        return _build_board_payload(board_id, state)
+
+    def _select_root_schematic(extract_dir: Path, sch_files: list[Path], pcb_files: list[Path]) -> Path:
+        """Pick the root `.kicad_sch`, avoiding hierarchical child sheets that sort earlier alphabetically."""
+        referenced_children: set[Path] = set()
+        for sf in sch_files:
+            try:
+                tree = parse_sexpr(sf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(tree, list):
+                continue
+            for sheet_node in find_all(tree, "sheet"):
+                for prop in find_all(sheet_node, "property"):
+                    if len(prop) >= 3 and str(prop[1]) in ("Sheetfile", "Sheet file"):
+                        referenced_children.add((sf.parent / str(prop[2])).resolve())
+
+        candidates = [sf for sf in sch_files if sf.resolve() not in referenced_children] or sch_files
+        project_stems = {(p.parent.resolve(), p.stem) for p in extract_dir.rglob("*.kicad_pro")} | {
+            (p.parent.resolve(), p.stem) for p in pcb_files
+        }
+
+        def _rank(sf: Path) -> tuple[int, int, str]:
+            matches_proj = 0 if (sf.parent.resolve(), sf.stem) in project_stems else 1
+            depth = len(sf.relative_to(extract_dir).parts)
+            return (matches_proj, depth, str(sf))
+
+        return min(candidates, key=_rank)
+
+    @app.post("/api/boards/upload-zip")
+    async def upload_kicad_zip(file: UploadFile = File(...)) -> dict[str, Any]:
+        """Upload a zipped KiCad 8 project (.kicad_sch + optional .kicad_pcb) into Circuiter Studio."""
+        max_bytes = 25 * 1024 * 1024
+        buf = bytearray()
+        while True:
+            chunk = await file.read(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise HTTPException(status_code=413, detail="ZIP archive exceeds the 25 MB limit.")
+        if not buf:
+            raise HTTPException(status_code=400, detail="ZIP archive is empty.")
+        raw = bytes(buf)
+
+        board_id = uuid.uuid4().hex[:12]
+        bdir = _board_dir(board_id)
+        extract_dir = bdir / "uploaded"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
+        total_uncompressed = 0
+        try:
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        member_path = Path(info.filename)
+                        if member_path.is_absolute() or ".." in member_path.parts:
+                            raise HTTPException(status_code=400, detail=f"Unsafe path in ZIP archive: {info.filename}")
+                        total_uncompressed += info.file_size
+                        if total_uncompressed > max_bytes:
+                            raise HTTPException(status_code=400, detail="Uncompressed ZIP contents exceed 25 MB limit.")
+                        dest = (extract_dir / member_path).resolve()
+                        if extract_dir.resolve() not in dest.parents and dest != extract_dir.resolve():
+                            raise HTTPException(status_code=400, detail=f"Unsafe path in ZIP archive: {info.filename}")
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(zf.read(info))
+            except zipfile.BadZipFile as exc:
+                raise HTTPException(status_code=400, detail="Uploaded file is not a valid ZIP archive.") from exc
+
+            sch_files = sorted(extract_dir.rglob("*.kicad_sch"))
+            pcb_files = sorted(extract_dir.rglob("*.kicad_pcb"))
+            if not sch_files:
+                raise HTTPException(status_code=400, detail="ZIP archive must contain at least one .kicad_sch file.")
+
+            sch_src = _select_root_schematic(extract_dir, sch_files, pcb_files)
+            sibling_pcbs = [p for p in pcb_files if p.parent.resolve() == sch_src.parent.resolve()]
+            pcb_src = next((p for p in sibling_pcbs if p.stem == sch_src.stem), sibling_pcbs[0] if sibling_pcbs else (pcb_files[0] if pcb_files else None))
+            try:
+                ir = parse_kicad_project(sch_src, pcb_src, root_dir=extract_dir)
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=f"Failed to parse KiCad project: {exc}") from exc
+
+            # Sanitize schematic title/project_name so it cannot traverse outside the board directory
+            safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", ir.project_name).strip("._") or "uploaded_board"
+            ir.project_name = safe_name[:80]
+
+            # Preserve the uploaded project tree while skipping Studio-internal paths
+            reserved_top = {"versions", "fab", "uploaded", "state.json", "_gen_fallback"}
+            src_root = sch_src.parent
+            for item in src_root.rglob("*"):
+                rel = item.relative_to(src_root)
+                if not rel.parts or rel.parts[0] in reserved_top or rel.parts[0].startswith("rev_"):
+                    continue
+                target = (bdir / rel).resolve()
+                if bdir.resolve() not in target.parents:
+                    continue
+                if item.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                elif item.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, target)
+
+            # Avoid clobbering a sibling child schematic if the sanitized title collides with its basename
+            child_sch_names = {
+                p.name for p in src_root.glob("*.kicad_sch") if p.resolve() != sch_src.resolve()
+            }
+            if f"{ir.project_name}.kicad_sch" in child_sch_names:
+                ir.project_name = f"{ir.project_name}_root"[:80]
+
+            target_sch = (bdir / f"{ir.project_name}.kicad_sch").resolve()
+            target_pcb = (bdir / f"{ir.project_name}.kicad_pcb").resolve()
+            target_pro = (bdir / f"{ir.project_name}.kicad_pro").resolve()
+            target_dru = (bdir / f"{ir.project_name}.kicad_dru").resolve()
+            if bdir.resolve() not in (target_sch.parent, target_pcb.parent, target_pro.parent, target_dru.parent):
+                raise HTTPException(status_code=400, detail="Invalid sanitized project name.")
+
+            # Always copy the selected root schematic, PCB, project settings, and custom DRC rules (.kicad_dru)
+            shutil.copy2(sch_src, target_sch)
+            src_pro = src_root / f"{sch_src.stem}.kicad_pro"
+            if src_pro.exists():
+                shutil.copy2(src_pro, target_pro)
+            if pcb_src is not None and pcb_src.exists():
+                shutil.copy2(pcb_src, target_pcb)
+                src_dru = pcb_src.parent / f"{pcb_src.stem}.kicad_dru"
+                if src_dru.exists():
+                    shutil.copy2(src_dru, target_dru)
+            elif (src_root / f"{sch_src.stem}.kicad_dru").exists():
+                shutil.copy2(src_root / f"{sch_src.stem}.kicad_dru", target_dru)
+
+            # Only generate missing fallback PCB/project files without clobbering uploaded sheets/settings
+            if not target_pcb.exists() or not target_pro.exists():
+                gen_tmp = bdir / "_gen_fallback"
+                gen_proj = generate_kicad_project(ir, gen_tmp)
+                if not target_pcb.exists():
+                    shutil.copy2(gen_proj.pcb_path, target_pcb)
+                if not target_pro.exists():
+                    shutil.copy2(gen_proj.pro_path, target_pro)
+                shutil.rmtree(gen_tmp, ignore_errors=True)
+            (bdir / f"{ir.project_name}.circuiter.json").write_text(ir.model_dump_json(indent=2), encoding="utf-8")
+
+            # Run ERC on sch_src inside extract_dir when sibling-folder sheets exist so relative `../` paths resolve
+            has_kicad = _kicad_available()
+            erc_sch = sch_src if sch_src.parent.resolve() != extract_dir.resolve() else target_sch
+            erc_rep = run_erc(erc_sch) if has_kicad else None
+            drc_rep = run_drc(target_pcb) if has_kicad and target_pcb.exists() else None
+            ds_rep = run_datasheet_checks(ir)
+            _refresh_fab(ir, target_pcb, bdir, allow_export=bool(pcb_src is not None and has_kicad))
+
+            explanation = explain_circuit_markdown(ir, erc=erc_rep, drc=drc_rep, datasheet_report=ds_rep)
+            (bdir / "EXPLANATION.md").write_text(explanation, encoding="utf-8")
+        except Exception:
+            shutil.rmtree(bdir, ignore_errors=True)
+            raise
+
+        now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+        fname_label = (file.filename or "project.zip")[:60]
+        state: dict[str, Any] = {
+            "board_id": board_id,
+            "created_at": now,
+            "updated_at": now,
+            "version": 1,
+            "provider": "kicad_upload",
+            "ir": ir.model_dump(),
+            "erc": _serialize_verif(erc_rep),
+            "drc": _serialize_verif(drc_rep),
+            "datasheet_report": ds_rep.model_dump(),
+            "route_stats": None,
+            "diff": None,
+            "pending_edit": None,
+            "explanation_md": explanation,
+            "builder_code": "",
+            "history": [
+                {
+                    "role": "user",
+                    "mode": "upload",
+                    "text": f"Uploaded KiCad project `{fname_label}`",
+                    "timestamp": now,
+                },
+                {
+                    "role": "assistant",
+                    "mode": "upload",
+                    "text": (
+                        f"Imported `{ir.project_name}` ({len(ir.components)} parts, {len(ir.nets)} nets)"
+                        + (" with original PCB layout preserved." if pcb_src else ".")
+                    ),
+                    "timestamp": now,
+                },
+            ],
+        }
+        _save_snapshot(board_id, state, f"Uploaded: {fname_label}")
         _save_state(board_id, state)
         return _build_board_payload(board_id, state)
 
@@ -507,9 +1013,9 @@ def create_app(
             before_ir = CircuitIR.model_validate(prev_state["ir"])
             bdir = _board_dir(board_id)
 
-            # Write new revision into a clean sub-directory then promote files safely
+            # Write new revision into a unique sub-directory so failed follow-up edits never overwrite an active preview
             next_ver = int(prev_state.get("version", 1)) + 1
-            rev_dir = bdir / f"rev_{next_ver}"
+            rev_dir = bdir / f"rev_{next_ver}_{uuid.uuid4().hex[:6]}"
             rev_dir.mkdir(parents=True, exist_ok=True)
 
             has_kicad = _kicad_available()
@@ -520,9 +1026,14 @@ def create_app(
                 run_kicad_checks=has_kicad,
                 trace_logger=logger,
             )
-            res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
+            try:
+                res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
+            except Exception:
+                shutil.rmtree(rev_dir, ignore_errors=True)
+                raise
             if not res.succeeded or res.ir is None or res.pcb_path is None:
                 err = res.attempts[-1].error if res.attempts else "Edit failed."
+                shutil.rmtree(rev_dir, ignore_errors=True)
                 raise HTTPException(status_code=422, detail=f"Edit failed: {err}")
 
             rev_pcb_path = Path(res.pcb_path)
@@ -536,6 +1047,29 @@ def create_app(
                     drc_after = run_drc(rev_pcb_path)
                     drc_dict = _serialize_verif(drc_after)
                 routed_cleanly = len(rr.unrouted_nets) == 0
+
+            now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            if req.staged:
+                pending = {
+                    "rev_dir": str(rev_dir),
+                    "next_version": next_ver,
+                    "instruction": req.instruction,
+                    "provider": res.provider,
+                    "ir": res.ir.model_dump(),
+                    "pcb_geometry": extract_pcb_geometry(rev_pcb_path, res.ir),
+                    "erc": _serialize_verif(res.erc),
+                    "drc": drc_dict,
+                    "datasheet_report": res.datasheet_report.model_dump() if res.datasheet_report else None,
+                    "route_stats": route_stats,
+                    "routed_cleanly": routed_cleanly,
+                    "diff": res.diff.model_dump() if res.diff else None,
+                    "explanation_md": res.explanation_md,
+                    "builder_code": res.attempts[-1].code if res.attempts else "",
+                    "timestamp": now,
+                }
+                staged_state = {**prev_state, "pending_edit": pending, "updated_at": now}
+                _save_state(board_id, staged_state)
+                return _build_board_payload(board_id, staged_state)
 
             # Copy promoted files to board root & refresh fab export cleanly
             for fname in (
@@ -552,7 +1086,6 @@ def create_app(
 
             _refresh_fab(res.ir, bdir / f"{res.ir.project_name}.kicad_pcb", bdir, allow_export=routed_cleanly)
 
-            now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
             added_refs = [c.ref for c in (res.diff.component_changes if res.diff else []) if c.change_type == "added"]
             history = list(prev_state.get("history", [])) + [
                 {"role": "user", "mode": "edit", "text": req.instruction, "timestamp": now},
@@ -579,12 +1112,278 @@ def create_app(
                 "datasheet_report": res.datasheet_report.model_dump() if res.datasheet_report else None,
                 "route_stats": route_stats,
                 "diff": res.diff.model_dump() if res.diff else None,
+                "pending_edit": None,
                 "explanation_md": res.explanation_md,
                 "builder_code": res.attempts[-1].code if res.attempts else "",
                 "history": history,
             }
+            _save_snapshot(board_id, state, f"Edited: {req.instruction[:60]}")
             _save_state(board_id, state)
             return _build_board_payload(board_id, state)
+
+    @app.post("/api/boards/{board_id}/diff/accept")
+    def accept_pending_diff(board_id: str) -> dict[str, Any]:
+        with _board_lock(board_id):
+            prev_state = _load_state(board_id)
+            pending = prev_state.get("pending_edit")
+            if not pending:
+                raise HTTPException(status_code=400, detail="No pending staged edit to accept.")
+            bdir = _board_dir(board_id)
+            rev_dir = Path(pending["rev_dir"])
+            new_ir = CircuitIR.model_validate(pending["ir"])
+            for fname in (
+                f"{new_ir.project_name}.kicad_pro",
+                f"{new_ir.project_name}.kicad_sch",
+                f"{new_ir.project_name}.kicad_pcb",
+                f"{new_ir.project_name}.circuiter.json",
+                "EXPLANATION.md",
+                "builder_code.py",
+            ):
+                src = rev_dir / fname
+                if src.exists():
+                    (bdir / fname).write_bytes(src.read_bytes())
+
+            pcb_path = bdir / f"{new_ir.project_name}.kicad_pcb"
+            _refresh_fab(new_ir, pcb_path, bdir, allow_export=bool(pending.get("routed_cleanly")))
+
+            now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            next_ver = int(prev_state.get("version", 1)) + 1
+            instr = str(pending.get("instruction", "staged edit"))
+            history = list(prev_state.get("history", [])) + [
+                {"role": "user", "mode": "edit", "text": instr, "timestamp": now},
+                {
+                    "role": "assistant",
+                    "mode": "edit",
+                    "text": f"Accepted staged hardware diff as v{next_ver}.",
+                    "timestamp": now,
+                },
+            ]
+            state = {
+                **prev_state,
+                "updated_at": now,
+                "version": next_ver,
+                "provider": pending.get("provider", prev_state.get("provider", "demo")),
+                "ir": pending["ir"],
+                "erc": pending.get("erc"),
+                "drc": pending.get("drc"),
+                "datasheet_report": pending.get("datasheet_report"),
+                "route_stats": pending.get("route_stats"),
+                "diff": pending.get("diff"),
+                "pending_edit": None,
+                "explanation_md": pending.get("explanation_md", ""),
+                "builder_code": pending.get("builder_code", ""),
+                "history": history,
+            }
+            _save_snapshot(board_id, state, f"Accepted diff: {instr[:50]}")
+            _save_state(board_id, state)
+            return _build_board_payload(board_id, state)
+
+    @app.post("/api/boards/{board_id}/diff/reject")
+    def reject_pending_diff(board_id: str) -> dict[str, Any]:
+        with _board_lock(board_id):
+            state = _load_state(board_id)
+            pending = state.get("pending_edit")
+            if pending and pending.get("rev_dir"):
+                shutil.rmtree(pending["rev_dir"], ignore_errors=True)
+            state["pending_edit"] = None
+            state["updated_at"] = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            _save_state(board_id, state)
+            return _build_board_payload(board_id, state)
+
+    @app.post("/api/boards/{board_id}/reposition")
+    def reposition_components(board_id: str, req: RepositionRequest) -> dict[str, Any]:
+        """Reposition one or more footprints on the PCB (board-relative mm) and re-route."""
+        with _board_lock(board_id):
+            prev_state = _load_state(board_id)
+            bdir = _board_dir(board_id)
+            ir = CircuitIR.model_validate(prev_state["ir"])
+            pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+
+            # Sync current placements from the existing PCB first so unmoved parts stay put
+            synced = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir.model_copy(deep=True)
+            bounds = detect_pcb_bounds(pcb_path) if pcb_path.exists() else None
+            if bounds is not None:
+                ox, oy = bounds[0], bounds[1]
+                board_w = max(bounds[2] - bounds[0], 4.0)
+                board_h = max(bounds[3] - bounds[1], 4.0)
+            else:
+                ox, oy = BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
+                board_w = synced.board.width_mm
+                board_h = synced.board.height_mm
+            by_ref = {c.ref: c for c in synced.components}
+            moved_refs: list[str] = []
+            pcb_moves: dict[str, tuple[float, float, Optional[float]]] = {}
+            for mv in req.moves:
+                comp = by_ref.get(mv.ref)
+                if comp is None:
+                    raise HTTPException(status_code=404, detail=f"Component '{mv.ref}' not found on board.")
+                clamped_x = max(2.0, min(board_w - 2.0, float(mv.x_mm)))
+                clamped_y = max(2.0, min(board_h - 2.0, float(mv.y_mm)))
+                comp.x_mm = round(ox + clamped_x, 3)
+                comp.y_mm = round(oy + clamped_y, 3)
+                rot_val = float(mv.rotation_deg) % 360.0 if mv.rotation_deg is not None else None
+                if rot_val is not None:
+                    comp.rotation_deg = rot_val
+                pcb_moves[comp.ref] = (comp.x_mm, comp.y_mm, rot_val)
+                moved_refs.append(comp.ref)
+
+            if pcb_path.exists():
+                patched = _patch_footprint_positions_in_pcb(pcb_path.read_text(encoding="utf-8"), pcb_moves)
+                if req.auto_route:
+                    patched = _strip_routed_copper_from_pcb(patched, set(moved_refs))
+                pcb_path.write_text(patched, encoding="utf-8")
+                (bdir / f"{synced.project_name}.circuiter.json").write_text(
+                    synced.model_dump_json(indent=2), encoding="utf-8"
+                )
+                target_pcb = pcb_path
+            else:
+                proj = generate_kicad_project(synced, bdir)
+                target_pcb = proj.pcb_path
+
+            has_kicad = _kicad_available()
+            route_stats = None
+            drc_dict = None
+            routed_cleanly = False
+            if req.auto_route:
+                rr = autoroute_pcb(target_pcb)
+                route_stats = rr.model_dump()
+                routed_cleanly = len(rr.unrouted_nets) == 0
+            if has_kicad:
+                drc_dict = _serialize_verif(run_drc(target_pcb))
+
+            _refresh_fab(synced, target_pcb, bdir, allow_export=routed_cleanly)
+
+            now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            next_ver = int(prev_state.get("version", 1)) + 1
+            label = f"Repositioned {', '.join(moved_refs[:4])}"
+            history = list(prev_state.get("history", [])) + [
+                {
+                    "role": "assistant",
+                    "mode": "reposition",
+                    "text": (
+                        f"v{next_ver}: {label}"
+                        + (f" and re-routed {route_stats['segments_added']} traces." if route_stats else ".")
+                    ),
+                    "timestamp": now,
+                }
+            ]
+            state = {
+                **prev_state,
+                "updated_at": now,
+                "version": next_ver,
+                "ir": synced.model_dump(),
+                "drc": drc_dict,
+                "route_stats": route_stats,
+                "pending_edit": None,
+                "history": history,
+            }
+            _save_snapshot(board_id, state, label)
+            _save_state(board_id, state)
+            return _build_board_payload(board_id, state)
+
+    @app.get("/api/boards/{board_id}/history")
+    def get_board_history(board_id: str) -> dict[str, Any]:
+        state = _load_state(board_id)
+        return {
+            "board_id": board_id,
+            "current_version": int(state.get("version", 1)),
+            "versions": state.get("versions", []),
+        }
+
+    @app.post("/api/boards/{board_id}/history/{version}/restore")
+    def restore_board_version(board_id: str, version: int) -> dict[str, Any]:
+        with _board_lock(board_id):
+            prev_state = _load_state(board_id)
+            known_versions = {int(v["version"]) for v in prev_state.get("versions", []) if "version" in v}
+            if version not in known_versions:
+                raise HTTPException(status_code=404, detail=f"Version v{version} snapshot not found.")
+            bdir = _board_dir(board_id)
+            vdir = bdir / "versions" / f"v{version}"
+            snap_state_path = vdir / "state.json"
+            if not snap_state_path.exists():
+                raise HTTPException(status_code=404, detail=f"Version v{version} snapshot not found.")
+
+            snap = json.loads(snap_state_path.read_text(encoding="utf-8"))
+            restored_ir = CircuitIR.model_validate(snap["ir"])
+            for fname in (
+                f"{restored_ir.project_name}.kicad_pro",
+                f"{restored_ir.project_name}.kicad_sch",
+                f"{restored_ir.project_name}.kicad_pcb",
+                f"{restored_ir.project_name}.circuiter.json",
+                "EXPLANATION.md",
+                "builder_code.py",
+            ):
+                src = vdir / fname
+                if src.exists():
+                    (bdir / fname).write_bytes(src.read_bytes())
+
+            pcb_path = bdir / f"{restored_ir.project_name}.kicad_pcb"
+            rs = snap.get("route_stats") or {}
+            allow_fab = bool(rs and len(rs.get("unrouted_nets", [])) == 0)
+            _refresh_fab(restored_ir, pcb_path, bdir, allow_export=allow_fab)
+
+            now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
+            next_ver = int(prev_state.get("version", 1)) + 1
+            history = list(prev_state.get("history", [])) + [
+                {
+                    "role": "assistant",
+                    "mode": "restore",
+                    "text": f"Restored v{version} snapshot as v{next_ver}.",
+                    "timestamp": now,
+                }
+            ]
+            state = {
+                **snap,
+                "board_id": board_id,
+                "created_at": prev_state.get("created_at", now),
+                "updated_at": now,
+                "version": next_ver,
+                "pending_edit": None,
+                "versions": prev_state.get("versions", []),
+                "history": history,
+            }
+            _save_snapshot(board_id, state, f"Restored from v{version}")
+            _save_state(board_id, state)
+            return _build_board_payload(board_id, state)
+
+    @app.get("/api/boards/{board_id}/render3d")
+    def render_board_3d(
+        board_id: str,
+        side: str = Query(default="top", pattern="^(top|bottom)$"),
+    ) -> Response:
+        """Return a 3D PCB preview image (KiCad 9 PNG when available, else isometric 3D SVG)."""
+        state = _load_state(board_id)
+        ir = CircuitIR.model_validate(state["ir"])
+        bdir = _board_dir(board_id)
+        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+        ver = int(state.get("version", 1))
+        cache_png = bdir / f"render3d_v{ver}_{side}.png"
+        if cache_png.exists():
+            return FileResponse(path=str(cache_png), media_type="image/png")
+        if pcb_path.exists():
+            rendered = render_pcb_3d_png(pcb_path, cache_png, side=side)
+            if rendered is not None and rendered.exists():
+                return FileResponse(path=str(rendered), media_type="image/png")
+        geom = extract_pcb_geometry(pcb_path, ir)
+        svg = render_pcb_isometric_svg(geom, side=side)
+        return Response(content=svg, media_type="image/svg+xml")
+
+    @app.get("/api/boards/{board_id}/model.glb")
+    def download_board_glb(board_id: str) -> FileResponse:
+        """Export and download a binary 3D GLTF (.glb) model via `kicad-cli pcb export glb`."""
+        state = _load_state(board_id)
+        ir = CircuitIR.model_validate(state["ir"])
+        bdir = _board_dir(board_id)
+        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+        if not pcb_path.exists():
+            raise HTTPException(status_code=404, detail="PCB file not found.")
+        if not _kicad_available():
+            raise HTTPException(status_code=400, detail="KiCad 8+ (kicad-cli) is required for 3D GLB export.")
+        ver = int(state.get("version", 1))
+        glb_path = bdir / f"{ir.project_name}_v{ver}.glb"
+        if not glb_path.exists():
+            export_glb(pcb_path, glb_path)
+        return FileResponse(path=str(glb_path), filename=f"{ir.project_name}.glb", media_type="model/gltf-binary")
 
     @app.post("/api/boards/{board_id}/route")
     def route_board(board_id: str) -> dict[str, Any]:

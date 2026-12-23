@@ -334,13 +334,16 @@ def _parse_schematic_nets(sheet_trees: list[tuple[Path, list[Any]]]) -> list[Net
     ]
 
 
-def _collect_schematic_trees(root_sch: Path) -> list[tuple[Path, list[Any]]]:
+def _collect_schematic_trees(root_sch: Path, *, root_dir: Path | None = None) -> list[tuple[Path, list[Any]]]:
     """Recursively load a root KiCad schematic and any referenced hierarchical child sheets."""
+    boundary = (root_dir if root_dir is not None else root_sch.parent).resolve()
     visited: set[Path] = set()
     trees: list[tuple[Path, list[Any]]] = []
 
     def _visit(sch_file: Path) -> None:
         resolved = sch_file.resolve()
+        if boundary not in resolved.parents and resolved != boundary:
+            raise ValueError(f"Hierarchical child sheet escapes project directory: {sch_file}")
         if resolved in visited or not resolved.exists():
             return
         visited.add(resolved)
@@ -363,6 +366,7 @@ def parse_kicad_project(
     pcb_path: str | Path | None = None,
     *,
     use_kicad_cli: bool = True,
+    root_dir: str | Path | None = None,
 ) -> CircuitIR:
     """Parse a KiCad 8 schematic (including hierarchical child sheets) and optional PCB into CircuitIR."""
     sch_file = Path(sch_path)
@@ -370,7 +374,8 @@ def parse_kicad_project(
         raise FileNotFoundError(f"Schematic file not found: {sch_file}")
 
     pcb_file = Path(pcb_path) if pcb_path else sch_file.with_suffix(".kicad_pcb")
-    sheet_trees = _collect_schematic_trees(sch_file)
+    boundary = Path(root_dir) if root_dir is not None else None
+    sheet_trees = _collect_schematic_trees(sch_file, root_dir=boundary)
     sch_tree = sheet_trees[0][1]
 
     lib_pins: dict[str, list[PinSpec]] = {}
