@@ -157,17 +157,23 @@ def test_day8_review_regressions(tmp_path: Path) -> None:
     from circuiter.kicad.generator import _default_pad_specs_for_component
     from circuiter.parts.verified_library import get_verified_part
 
-    # 1. Single-row through-hole pads for 1x4 2.54mm pin headers
+    # 1. Single-row through-hole pads for 1x4 pin headers (2.54mm and fine-pitch 1.27mm)
     oled_comp = resolve_verified_part("J_OLED", "ssd1306_oled_hdr", live_sourcing=False)
     pads = _default_pad_specs_for_component(oled_comp)
     assert len(pads) == 4
     assert all(p.pad_type == "thru_hole" and p.drill_mm == 1.0 and p.y_mm == 0.0 for p in pads)
     assert round(pads[1].x_mm - pads[0].x_mm, 2) == 2.54
 
-    # 2. OLED-only demo design (no sensor) includes I2C pull-ups and passes datasheet checks
+    fine_hdr = oled_comp.model_copy(update={"footprint": "PinHeader_1x04_P1.27mm"})
+    fine_pads = _default_pad_specs_for_component(fine_hdr)
+    assert fine_pads[0].width_mm < 1.27 - 0.2
+
+    # 2. Standalone OLED demo design (no MCU/sensor mentioned) includes controller + I2C pull-ups
     agent = CircuitAgent(provider_name="demo")
-    res_oled = agent.design("ESP32-C3 board with an OLED display", tmp_path / "oled_only")
-    assert res_oled.succeeded and res_oled.datasheet_report is not None and res_oled.datasheet_report.passed
+    res_oled = agent.design("USB-C board with an OLED display", tmp_path / "oled_only")
+    assert res_oled.succeeded and res_oled.ir is not None
+    assert "U2" in {c.ref for c in res_oled.ir.components}
+    assert res_oled.datasheet_report is not None and res_oled.datasheet_report.passed
 
     # 3. Alarm-without-LED keyword still emits red alert LED
     res_alarm = agent.design("temperature sensor with an alarm above 30C", tmp_path / "temp_alarm")
