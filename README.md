@@ -6,18 +6,21 @@ AI-native PCB design engine that turns plain-English descriptions (and edits to 
 
 ---
 
-## What is built so far (Day 1)
+## What is built so far (Days 1–2)
 
 | Area | File | What it does |
 |---|---|---|
-| **Compact Circuit IR** | `src/circuiter/ir/schema.py` | Strict Pydantic v2 JSON schema for boards, components, verified pins, JLCPCB sourcing metadata, nets, power rails, and plain-English design decisions. |
+| **Compact Circuit IR** | `src/circuiter/ir/schema.py` | Strict Pydantic v2 JSON schema for boards, components, verified pins, exact `PadSpec` geometry, JLCPCB sourcing metadata, nets, power rails, and plain-English design decisions. |
 | **Hardware Diff** | `src/circuiter/ir/diff.py` | Compares two `CircuitIR` versions like a Pull Request: parts added/removed/changed, nets changed, estimated BOM cost delta, and electrical risk flags. |
-| **Python Builder API** | `src/circuiter/builder/api.py` | Small SchGen-style API (`add_component`, `connect`, `add_power_rail`, `add_decoupling`, `explain`, `build`) with built-in pinout-verification and low-voltage (`<= 24V DC`) safety guardrails. |
+| **Python Builder API** | `src/circuiter/builder/api.py` | Small SchGen-style API (`add_component`, `add_verified_part`, `connect`, `add_power_rail`, `add_decoupling`, `explain`, `build`) with built-in pinout-verification and low-voltage (`<= 24V DC`) safety guardrails. |
+| **Live JLCPCB Sourcing** | `src/circuiter/parts/jlcsearch.py` | Free, keyless client for `jlcsearch.tscircuit.com` that searches in-stock JLCPCB/LCSC parts and automatically ranks **JLCPCB Basic** parts first to minimize assembly fees. |
+| **EasyEDA Footprint Engine** | `src/circuiter/parts/easyeda.py` | Fetches and caches EasyEDA component JSON, converting real manufacturer SMD/THT pads into millimeter `PadSpec` layouts for KiCad 8 PCBs. |
+| **Verified Pinout Library** | `src/circuiter/parts/verified_library.py` | Datasheet-cited pinout templates (`ams1117_3v3`, `esp32_c3_mini_1`, `bme280`, `usb_c_power_6p`, `0603` passives/LED, tactile switch) merged with live JLCPCB stock & EasyEDA pads. |
 | **KiCad S-Expr Engine** | `src/circuiter/kicad/sexpr.py` | Deterministic tokenizer and parser for KiCad S-expression files. |
-| **KiCad 8 Generator** | `src/circuiter/kicad/generator.py` | Turns `CircuitIR` into self-contained KiCad 8 `.kicad_pro`, `.kicad_sch`, `.kicad_pcb`, and `.circuiter.json` files. |
+| **KiCad 8 Generator** | `src/circuiter/kicad/generator.py` | Turns `CircuitIR` into self-contained KiCad 8 `.kicad_pro`, `.kicad_sch`, `.kicad_pcb` (using exact EasyEDA `PadSpec` pads when present), and `.circuiter.json` files. |
 | **KiCad 8 Parser** | `src/circuiter/kicad/parser.py` | Reads `.kicad_sch` + `.kicad_pcb` (using `kicad-cli` netlist export with a pure-Python fallback) back into compact `CircuitIR` JSON. |
 | **KiCad CLI Wrapper** | `src/circuiter/kicad/cli.py` | Runs real `kicad-cli` 8+ for ERC, DRC, netlist export, and Gerber export. |
-| **CLI** | `src/circuiter/cli.py` | `circuiter parse`, `circuiter verify`, `circuiter generate`, `circuiter diff`. |
+| **CLI** | `src/circuiter/cli.py` | `circuiter parse`, `verify`, `generate`, `diff`, `search-parts`, `inspect-part`, `list-verified`. |
 | **Reference Board** | `examples/esp32_c3_sensor_board.py` | End-to-end 15-part ESP32-C3 + BME280 USB-C sensor board that passes `kicad-cli` ERC with 0 errors and round-trips cleanly. |
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for a plain-English walkthrough of how all modules connect and why each decision was made.
@@ -56,6 +59,15 @@ circuiter generate board.json -o out/rebuilt_board
 
 # Compare two CircuitIR JSON versions as a hardware diff
 circuiter diff board_v1.json board_v2.json
+
+# Search live in-stock JLCPCB/LCSC parts (Basic parts ranked first)
+circuiter search-parts "AMS1117-3.3" --package SOT-223
+
+# Inspect live stock/pricing and exact EasyEDA PCB pads for an LCSC part
+circuiter inspect-part C6186
+
+# List built-in datasheet-verified part templates
+circuiter list-verified
 ```
 
 ---
@@ -63,7 +75,7 @@ circuiter diff board_v1.json board_v2.json
 ## 7-Day Roadmap
 
 - [x] **Day 1:** Private repo, Circuit IR, Python Builder API, Hardware Diff, KiCad 8 generator/parser, `kicad-cli` ERC/DRC integration
-- [ ] **Day 2:** Free JLCPCB/LCSC sourcing engine (`jlcsearch.tscircuit.com` + `easyeda2kicad`) and verified pinout cache
+- [x] **Day 2:** Free JLCPCB/LCSC sourcing engine (`jlcsearch.tscircuit.com`), EasyEDA real pad footprint converter + disk cache, and datasheet-verified pinout library
 - [ ] **Day 3:** Provider-agnostic LLM agent loop (prompt -> Python API -> KiCad -> ERC/DRC auto-fix -> plain-English explanation + diff)
 - [ ] **Day 4:** Rule-based placement + Freerouting CLI autorouter + Gerber/BOM/JLCPCB CPL export
 - [ ] **Day 5:** Datasheet spec checker, verified trace logger (for future fine-tuning), and 20-task benchmark

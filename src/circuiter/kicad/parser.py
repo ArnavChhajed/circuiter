@@ -22,6 +22,7 @@ from circuiter.ir.schema import (
     ComponentSpec,
     NetEndpoint,
     NetSpec,
+    PadSpec,
     PartSourcing,
     PinElectricalType,
     PinSpec,
@@ -106,11 +107,11 @@ def _parse_kicad_netlist_file(net_path: Path) -> list[NetSpec]:
 
 def _parse_pcb_metadata(
     pcb_path: Path,
-) -> tuple[BoardSpec, dict[str, tuple[float, float, float]], list[NetSpec]]:
-    """Extract board dimensions, component placements, and fallback nets from .kicad_pcb."""
+) -> tuple[BoardSpec, dict[str, tuple[float, float, float]], list[NetSpec], dict[str, list[PadSpec]]]:
+    """Extract board dimensions, component placements, exact pad geometries, and fallback nets from .kicad_pcb."""
     tree = parse_sexpr(pcb_path.read_text(encoding="utf-8"))
     if not isinstance(tree, list):
-        return BoardSpec(), {}, []
+        return BoardSpec(), {}, [], {}
 
     board = BoardSpec()
     # Read board outline from Edge.Cuts gr_rect if present
@@ -127,6 +128,7 @@ def _parse_pcb_metadata(
                     board.height_mm = round(h, 2)
 
     placements: dict[str, tuple[float, float, float]] = {}
+    pads_by_ref: dict[str, list[PadSpec]] = {}
     net_endpoints: dict[str, list[NetEndpoint]] = {}
 
     for fp in find_children(tree, "footprint"):
@@ -139,17 +141,69 @@ def _parse_pcb_metadata(
             rot = float(at[3]) if len(at) >= 4 else 0.0
             placements[ref] = (float(at[1]), float(at[2]), rot)
 
+        fp_pads: list[PadSpec] = []
         for pad in find_children(fp, "pad"):
-            if len(pad) < 2:
+            if len(pad) < 4:
                 continue
             pad_num = str(pad[1])
+            pad_type = str(pad[2])
+            pad_shape = str(pad[3])
+
+            pad_at = find_child(pad, "at")
+            pad_size = find_child(pad, "size")
+            if pad_at and len(pad_at) >= 3 and pad_size and len(pad_size) >= 3:
+                px = float(pad_at[1])
+                py = float(pad_at[2])
+                prot = float(pad_at[3]) if len(pad_at) >= 4 else 0.0
+                pw = float(pad_size[1])
+                ph = float(pad_size[2])
+                drill_mm: float | None = None
+                drill_oval_mm: float | None = None
+                drill_node = find_child(pad, "drill")
+                if drill_node and len(drill_node) >= 2:
+                    if str(drill_node[1]) == "oval" and len(drill_node) >= 4:
+                        d1, d2 = float(drill_node[2]), float(drill_node[3])
+                        drill_mm = min(d1, d2)
+                        drill_oval_mm = max(d1, d2)
+                    else:
+                        try:
+                            drill_mm = float(drill_node[1])
+                        except ValueError:
+                            drill_mm = None
+                layers_node = find_child(pad, "layers")
+                layer_names = [str(x) for x in layers_node[1:]] if layers_node else []
+                if "*.Cu" in layer_names or pad_type in {"thru_hole", "np_thru_hole"}:
+                    layer = "*.Cu"
+                elif "B.Cu" in layer_names and "F.Cu" not in layer_names:
+                    layer = "B.Cu"
+                else:
+                    layer = "F.Cu"
+                if pw > 0.0 and ph > 0.0:
+                    fp_pads.append(
+                        PadSpec(
+                            pin_number=pad_num,
+                            x_mm=px,
+                            y_mm=py,
+                            width_mm=pw,
+                            height_mm=ph,
+                            rotation_deg=prot,
+                            pad_type=pad_type,
+                            shape=pad_shape,
+                            drill_mm=drill_mm,
+                            drill_oval_mm=drill_oval_mm,
+                            layer=layer,
+                        )
+                    )
+
             net_node = find_child(pad, "net")
             if net_node and len(net_node) >= 3:
                 net_name = str(net_node[2])
-                if net_name:
+                if net_name and pad_num:
                     net_endpoints.setdefault(net_name, []).append(
                         NetEndpoint(ref=ref, pin=pad_num)
                     )
+        if fp_pads:
+            pads_by_ref[ref] = fp_pads
 
     fallback_nets = [
         NetSpec(
@@ -159,7 +213,7 @@ def _parse_pcb_metadata(
         )
         for name, eps in sorted(net_endpoints.items())
     ]
-    return board, placements, fallback_nets
+    return board, placements, fallback_nets, pads_by_ref
 
 
 def _parse_lib_symbol_pin_coords(sch_tree: list[Any]) -> dict[str, dict[str, tuple[float, float]]]:
@@ -326,8 +380,9 @@ def parse_kicad_project(
     board = BoardSpec()
     placements: dict[str, tuple[float, float, float]] = {}
     pcb_nets: list[NetSpec] = []
+    pcb_pads: dict[str, list[PadSpec]] = {}
     if pcb_file.exists():
-        board, placements, pcb_nets = _parse_pcb_metadata(pcb_file)
+        board, placements, pcb_nets, pcb_pads = _parse_pcb_metadata(pcb_file)
 
     components: list[ComponentSpec] = []
     seen_refs: set[str] = set()
@@ -370,6 +425,7 @@ def parse_kicad_project(
                     category=props.get("Category", "misc"),
                     footprint=footprint,
                     pins=pins,
+                    pads=pcb_pads.get(ref, []),
                     sourcing=PartSourcing(lcsc_part=lcsc, datasheet_url=datasheet),
                     role_simple=props.get("Role", ""),
                     x_mm=x_mm,

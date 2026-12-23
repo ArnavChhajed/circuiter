@@ -37,6 +37,17 @@ def main(argv: list[str] | None = None) -> int:
     p_diff.add_argument("before", type=Path, help="Before CircuitIR JSON")
     p_diff.add_argument("after", type=Path, help="After CircuitIR JSON")
 
+    p_search = sub.add_parser("search-parts", help="Search live in-stock JLCPCB/LCSC parts via jlcsearch.")
+    p_search.add_argument("query", help="Search query (e.g. 'AMS1117-3.3', 'ESP32-C3', 'BME280')")
+    p_search.add_argument("--package", default=None, help="Optional package filter (e.g. '0603', 'SOT-223')")
+    p_search.add_argument("--limit", type=int, default=5, help="Max results to show")
+    p_search.add_argument("--no-prefer-basic", action="store_true", help="Do not prioritize JLCPCB Basic parts")
+
+    p_inspect = sub.add_parser("inspect-part", help="Fetch live JLCPCB metadata and EasyEDA pad layout for an LCSC code.")
+    p_inspect.add_argument("lcsc", help="LCSC part number (e.g. 'C6186')")
+
+    sub.add_parser("list-verified", help="List built-in datasheet-verified component templates.")
+
     args = parser.parse_args(argv)
 
     if args.command == "parse":
@@ -86,6 +97,50 @@ def main(argv: list[str] | None = None) -> int:
         before = CircuitIR.model_validate_json(args.before.read_text(encoding="utf-8"))
         after = CircuitIR.model_validate_json(args.after.read_text(encoding="utf-8"))
         print(diff_circuits(before, after).to_markdown())
+        return 0
+
+    if args.command == "search-parts":
+        from circuiter.parts import JLCSearchClient
+
+        with JLCSearchClient() as client:
+            results = client.search_parts(
+                args.query,
+                package=args.package,
+                limit=args.limit,
+                prefer_basic=not args.no_prefer_basic,
+            )
+        print(json.dumps([r.model_dump(exclude={"raw"}) for r in results], indent=2))
+        return 0
+
+    if args.command == "inspect-part":
+        from circuiter.parts import JLCSearchClient, fetch_and_parse_footprint
+
+        with JLCSearchClient() as client:
+            part = client.get_part_by_lcsc(args.lcsc)
+            fp = fetch_and_parse_footprint(args.lcsc, client=client)
+        payload = {
+            "part": part.model_dump(exclude={"raw"}) if part else None,
+            "footprint": fp.model_dump(),
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.command == "list-verified":
+        from circuiter.parts import list_verified_parts
+
+        rows = [
+            {
+                "key": t.key,
+                "name": t.name,
+                "category": t.category,
+                "footprint": t.footprint,
+                "default_lcsc": t.default_lcsc,
+                "pins": len(t.pins),
+                "datasheet_ref": t.datasheet_ref,
+            }
+            for t in list_verified_parts()
+        ]
+        print(json.dumps(rows, indent=2))
         return 0
 
     return 1

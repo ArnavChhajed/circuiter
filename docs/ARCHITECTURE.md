@@ -53,3 +53,9 @@ Every `ComponentSpec` has `role_simple`, every `NetSpec` has `description_simple
 
 ### 5. Why build Hardware Diff on Day 1?
 Editing existing boards ("swap this LDO for a buck converter") is where engineers spend most of their time. Having `diff_circuits(before, after)` directly on `CircuitIR` gives us PR-style reviews (component changes, net changes, BOM cost delta, and risk flags like footprint changes or rail voltage changes) from day one.
+
+### 6. How Day 2's Free JLCPCB Sourcing & EasyEDA Footprint Engine Works
+- **Live search (`src/circuiter/parts/jlcsearch.py`):** Queries `jlcsearch.tscircuit.com` (free, keyless JSON API) and ranks candidates by `in_stock` -> `stock >= min_stock` -> **JLCPCB Basic** (avoids the $3/part extended feeder fee) -> `Preferred` -> lowest unit price -> highest stock.
+- **Exact manufacturer footprints (`src/circuiter/parts/easyeda.py`):** Fetches cached EasyEDA component JSON from `/api/easyeda_components/{lcsc}`, converts EasyEDA `PAD~` records from 10-mil units (`* 0.254 mm`) into exact SMD/THT `PadSpec` objects, and caches the JSON locally under `~/.cache/circuiter/easyeda/`.
+- **Datasheet-verified library (`src/circuiter/parts/verified_library.py`):** Stores verified pinouts with datasheet citations (`ams1117_3v3`, `esp32_c3_mini_1`, `bme280`, `usb_c_power_6p`, `0603` passives/LED, tactile switch) and merges them with live JLCPCB pricing/stock + EasyEDA pads via `CircuitBuilder.add_verified_part(...)`.
+
