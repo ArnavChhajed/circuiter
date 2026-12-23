@@ -79,6 +79,10 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **FastAPI backend (`src/circuiter/web/server.py`):** Exposes `/api/design`, `/api/boards/{id}/edit`, `/api/boards/{id}/route`, `/api/boards/{id}/check`, `/api/boards/{id}/export-fab`, `/api/boards/{id}/download/{artifact}`, `/api/parts/search`, and `/api/parts/verified` while serializing exact `.kicad_pcb` footprints, rotated pads, `F.Cu`/`B.Cu` segments, and vias for the browser.
 - **Interactive browser studio (`src/circuiter/web/static/`):** Single-command `circuiter serve` UI with zero Node build step—featuring chat-to-board & iterative edit mode, zoom/pan 2-layer PCB canvas with click-to-highlight nets and block schematic view, plain-English "Why" panel, live JLCPCB BOM + stock search, PR-style Hardware Diff view, generated Python `CircuitBuilder` code, and one-click Gerbers/BOM/CPL/KiCad downloads.
 
+### 11. How Day 7's MCP Server & End-to-End Validation Work
+- **JSON-RPC 2.0 MCP server (`src/circuiter/mcp/server.py`):** Exposes 8 PCBEditor-compatible hardware tools (`design_board`, `edit_board`, `route_board`, `review_board`, `run_drc`, `search_parts`, `import_kicad`, `export_board`) over both `circuiter mcp` (`stdio`) and FastAPI `POST /mcp`, sharing the same board workspace as Circuiter Studio so MCP-designed boards appear immediately in the browser UI.
+- **5-board E2E validation (`tests/test_mcp_and_e2e.py`):** Verifies 5 distinct reference boards from plain-English prompt to JLCPCB Gerbers ZIP, BOM CSV, and CPL CSV with `0` KiCad ERC errors, `0` DRC layout errors, and passing datasheet checks.
+
 
 
 
