@@ -59,3 +59,10 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **Exact manufacturer footprints (`src/circuiter/parts/easyeda.py`):** Fetches cached EasyEDA component JSON from `/api/easyeda_components/{lcsc}`, converts EasyEDA `PAD~` records from 10-mil units (`* 0.254 mm`) into exact SMD/THT `PadSpec` objects, and caches the JSON locally under `~/.cache/circuiter/easyeda/`.
 - **Datasheet-verified library (`src/circuiter/parts/verified_library.py`):** Stores verified pinouts with datasheet citations (`ams1117_3v3`, `esp32_c3_mini_1`, `bme280`, `usb_c_power_6p`, `0603` passives/LED, tactile switch) and merges them with live JLCPCB pricing/stock + EasyEDA pads via `CircuitBuilder.add_verified_part(...)`.
 
+### 7. How Day 3's LLM Agent Loop, Sandbox & Plain-English Explainer Work
+- **Provider-agnostic adapters (`src/circuiter/agent/providers.py`):** Thin `httpx` adapters for OpenAI, Anthropic, and Google Gemini (no heavy SDK lock-in), plus a keyless `DemoProvider` so the entire design/edit/verify pipeline works offline without credentials.
+- **AST sandbox (`src/circuiter/agent/sandbox.py`):** Parses LLM-generated Python before execution and rejects imports, dunder attributes, and unsafe builtins, exposing only `CircuitBuilder` and verified part helpers.
+- **ERC/DRC auto-fix loop (`src/circuiter/agent/loop.py`):** Runs up to `max_attempts` rounds of `LLM -> sandbox -> KiCad 8 -> kicad-cli ERC/DRC`, feeding exact execution or KiCad error messages back to the LLM until ERC passes with 0 errors and DRC has 0 layout errors, while saving `builder_code.py`, `EXPLANATION.md`, and structured `AgentAttempt` traces for Day 5's fine-tuning dataset.
+- **Plain-English explainer (`src/circuiter/agent/explainer.py`):** Renders `EXPLANATION.md` with board snapshot, power flow, BOM table (including JLCPCB Basic status and plain-English role), engineering trade-offs, and a PR-style `CircuitDiff` whenever editing an existing board.
+
+

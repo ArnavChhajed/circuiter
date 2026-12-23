@@ -83,6 +83,42 @@ class CircuitBuilder:
         self._warnings: list[str] = []
         self._auto_cap_index = 1
 
+    @classmethod
+    def from_ir(cls, ir: CircuitIR, *, allow_unverified_pins: bool = False) -> "CircuitBuilder":
+        """Reconstruct a mutable CircuitBuilder from an existing CircuitIR for incremental edits."""
+        copy = ir.model_copy(deep=True)
+        b = cls(
+            project_name=copy.project_name,
+            summary_simple=copy.summary_simple,
+            width_mm=copy.board.width_mm,
+            height_mm=copy.board.height_mm,
+            layers=copy.board.layers,
+            fab_profile=copy.board.fab_profile,
+            safety_tags=copy.safety_tags,
+            allow_unverified_pins=allow_unverified_pins,
+        )
+        for comp in copy.components:
+            b._components[comp.ref] = comp
+        for net in copy.nets:
+            b._nets[net.name] = net
+        b._power_rails = list(copy.power_rails)
+        b._decisions = list(copy.decisions)
+        b._warnings = list(copy.warnings)
+        return b
+
+    def remove_component(self, ref: str) -> None:
+        """Remove a component and detach all of its endpoints from nets."""
+        if ref not in self._components:
+            raise KeyError(f"Component '{ref}' does not exist.")
+        del self._components[ref]
+        empty_nets: list[str] = []
+        for net_name, net in self._nets.items():
+            net.endpoints = [ep for ep in net.endpoints if ep.ref != ref]
+            if not net.endpoints:
+                empty_nets.append(net_name)
+        for net_name in empty_nets:
+            del self._nets[net_name]
+
     def add_component(
         self,
         ref: str,

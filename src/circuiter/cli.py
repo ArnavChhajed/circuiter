@@ -48,6 +48,21 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("list-verified", help="List built-in datasheet-verified component templates.")
 
+    p_design = sub.add_parser("design", help="Design a verified KiCad 8 PCB from a plain-English prompt.")
+    p_design.add_argument("prompt", help="Plain-English board description")
+    p_design.add_argument("-o", "--out-dir", type=Path, required=True, help="Output directory")
+    p_design.add_argument("--provider", default="auto", help="LLM provider: auto, openai, anthropic, gemini, demo")
+    p_design.add_argument("--model", default=None, help="Optional model override")
+    p_design.add_argument("--max-attempts", type=int, default=3, help="Max auto-fix iterations")
+
+    p_edit = sub.add_parser("edit", help="Edit an existing CircuitIR JSON or KiCad schematic from a prompt.")
+    p_edit.add_argument("source", type=Path, help="Path to existing .circuiter.json or .kicad_sch file")
+    p_edit.add_argument("instruction", help="Plain-English edit instruction")
+    p_edit.add_argument("-o", "--out-dir", type=Path, required=True, help="Output directory")
+    p_edit.add_argument("--provider", default="auto", help="LLM provider: auto, openai, anthropic, gemini, demo")
+    p_edit.add_argument("--model", default=None, help="Optional model override")
+    p_edit.add_argument("--max-attempts", type=int, default=3, help="Max auto-fix iterations")
+
     args = parser.parse_args(argv)
 
     if args.command == "parse":
@@ -142,6 +157,26 @@ def main(argv: list[str] | None = None) -> int:
         ]
         print(json.dumps(rows, indent=2))
         return 0
+
+    if args.command == "design":
+        from circuiter.agent import CircuitAgent
+
+        agent = CircuitAgent(provider_name=args.provider, model=args.model)
+        result = agent.design(args.prompt, args.out_dir, max_attempts=args.max_attempts)
+        print(result.explanation_md)
+        return 0 if result.succeeded else 1
+
+    if args.command == "edit":
+        from circuiter.agent import CircuitAgent
+
+        if args.source.suffix == ".kicad_sch":
+            existing_ir = parse_kicad_project(args.source)
+        else:
+            existing_ir = CircuitIR.model_validate_json(args.source.read_text(encoding="utf-8"))
+        agent = CircuitAgent(provider_name=args.provider, model=args.model)
+        result = agent.edit(existing_ir, args.instruction, args.out_dir, max_attempts=args.max_attempts)
+        print(result.explanation_md)
+        return 0 if result.succeeded else 1
 
     return 1
 

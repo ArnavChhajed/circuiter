@@ -1,0 +1,308 @@
+"""Core LLM Agent Loop: Prompt -> Python Builder API -> KiCad 8 -> ERC/DRC Auto-Fix -> Explanation.
+
+Every attempt is recorded in `AgentRunResult.attempts` so verified traces
+(prompt, generated code, ERC/DRC outcomes, final IR) are ready for Day 5's
+dataset logger and future custom PCB model fine-tuning.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from circuiter.agent.explainer import explain_circuit_markdown
+from circuiter.agent.providers import LLMMessage, LLMProvider, create_provider
+from circuiter.agent.sandbox import SandboxError, execute_builder_code, extract_python_code
+from circuiter.ir.diff import CircuitDiff, diff_circuits
+from circuiter.ir.schema import CircuitIR
+from circuiter.kicad.cli import VerificationReport, run_drc, run_erc
+from circuiter.kicad.generator import GeneratedProject, generate_kicad_project
+from circuiter.parts.verified_library import list_verified_parts
+
+
+class AgentAttempt(BaseModel):
+    """One iteration of code generation + sandbox execution + KiCad ERC/DRC verification."""
+
+    attempt: int
+    code: str
+    error: Optional[str] = None
+    erc_passed: Optional[bool] = None
+    erc_errors: int = 0
+    drc_layout_errors: int = 0
+    succeeded: bool = False
+
+
+class AgentRunResult(BaseModel):
+    """Final deliverable from `CircuitAgent.design(...)` or `CircuitAgent.edit(...)`."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    prompt: str
+    provider: str
+    model: str
+    succeeded: bool
+    ir: Optional[CircuitIR] = None
+    explanation_md: str = ""
+    diff: Optional[CircuitDiff] = None
+    erc: Optional[VerificationReport] = None
+    drc: Optional[VerificationReport] = None
+    out_dir: str
+    schematic_path: Optional[str] = None
+    pcb_path: Optional[str] = None
+    explanation_path: Optional[str] = None
+    code_path: Optional[str] = None
+    attempts: list[AgentAttempt] = Field(default_factory=list)
+
+
+def _build_system_prompt() -> str:
+    """Build a compact system prompt describing the CircuitBuilder API and verified parts."""
+    parts_lines: list[str] = []
+    for tmpl in list_verified_parts():
+        pin_names = ", ".join(f"{p.number}:{p.name}" for p in tmpl.pins)
+        parts_lines.append(
+            f"- `{tmpl.key}` ({tmpl.name}, {tmpl.footprint}, default LCSC {tmpl.default_lcsc}): pins [{pin_names}]"
+        )
+    parts_block = "\n".join(parts_lines)
+
+    return (
+        "You are Circuiter, an expert hardware & PCB design engineer.\n"
+        "Respond ONLY with a single ```python ... ``` code block that constructs a `CircuitIR` named `ir` "
+        "using the pre-imported `CircuitBuilder` API. Do NOT write imports or raw KiCad files.\n\n"
+        "Available pre-imported objects:\n"
+        "- `CircuitBuilder(project_name, summary_simple='', width_mm=50.0, height_mm=40.0)`\n"
+        "- `CircuitBuilder.from_ir(existing_ir)` (for editing an existing board)\n"
+        "- `b.add_verified_part(ref, part_key, value=None, lcsc_override=None, role_simple=None, placement_hint=None)`\n"
+        "- `b.add_component(ref, name, value, category, footprint, pins=[PinSpec(...)], sourcing=PartSourcing(...), role_simple=...)`\n"
+        "- `b.remove_component(ref)`\n"
+        "- `b.add_power_rail(net_name, voltage_v, max_current_ma, source_ref, endpoints=[...])`\n"
+        "- `b.add_decoupling(ic_ref, power_net, gnd_net='GND', *, value='100nF', ref=None, lcsc_part='C14663')`\n"
+        "- `b.connect(net_name, (ref, pin_name_or_number), ..., is_power=False, voltage_v=None, description_simple='')`\n"
+        "- `b.explain(topic, choice, why_simple, tradeoffs='', datasheet_ref=None)`\n"
+        "- `ir = b.build()`\n\n"
+        "Hard rules:\n"
+        "1. Low-voltage DC only (<= 24V). Never design mains AC, high voltage, or bare Li-ion BMS.\n"
+        "2. Never guess IC pinouts: always use built-in verified parts below or explicitly verified datasheet pins.\n"
+        "3. Every power rail must have a valid `POWER_OUT` driver (e.g. USB-C VBUS or LDO VOUT) and GND must have a `POWER_OUT` source so KiCad ERC passes with 0 errors.\n"
+        "4. Always add plain-English `role_simple` and `b.explain(...)` entries.\n\n"
+        "Built-in verified parts (`part_key`):\n"
+        f"{parts_block}\n"
+    )
+
+
+class CircuitAgent:
+    """Orchestrates LLM generation -> sandbox -> KiCad 8 -> ERC/DRC auto-fix -> explanation."""
+
+    def __init__(
+        self,
+        provider: Optional[LLMProvider] = None,
+        *,
+        provider_name: str = "auto",
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
+        run_kicad_checks: bool = True,
+    ) -> None:
+        self.provider: LLMProvider = provider or create_provider(
+            provider_name,
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+        )
+        self.run_kicad_checks = run_kicad_checks and bool(shutil.which("kicad-cli"))
+
+    def design(
+        self,
+        prompt: str,
+        out_dir: str | Path,
+        *,
+        max_attempts: int = 3,
+    ) -> AgentRunResult:
+        """Design a new circuit from a natural-language prompt and verify it with KiCad."""
+        user_prompt = (
+            f"Design a complete, ERC-clean low-voltage PCB for this request:\n{prompt}\n\n"
+            "Use built-in verified parts, add decoupling capacitors and pull-ups where needed, "
+            "and explain every major design choice in simple terms."
+        )
+        return self._run_loop(
+            prompt=prompt,
+            initial_user_message=user_prompt,
+            out_dir=Path(out_dir),
+            existing_ir=None,
+            max_attempts=max_attempts,
+        )
+
+    def edit(
+        self,
+        existing_ir: CircuitIR,
+        instruction: str,
+        out_dir: str | Path,
+        *,
+        max_attempts: int = 3,
+    ) -> AgentRunResult:
+        """Edit an existing CircuitIR from a natural-language instruction and produce a HardwareDiff."""
+        existing_summary = existing_ir.model_dump_json(indent=2)
+        user_prompt = (
+            f"Existing CircuitIR (`existing_ir` is pre-loaded in scope):\n```json\n{existing_summary}\n```\n\n"
+            f"Edit instruction:\n{instruction}\n\n"
+            "Start with `b = CircuitBuilder.from_ir(existing_ir)`, apply only the requested changes, "
+            "add a `b.explain(...)` entry explaining what changed and why, and finish with `ir = b.build()`."
+        )
+        return self._run_loop(
+            prompt=instruction,
+            initial_user_message=user_prompt,
+            out_dir=Path(out_dir),
+            existing_ir=existing_ir,
+            max_attempts=max_attempts,
+        )
+
+    def _run_loop(
+        self,
+        *,
+        prompt: str,
+        initial_user_message: str,
+        out_dir: Path,
+        existing_ir: Optional[CircuitIR],
+        max_attempts: int,
+    ) -> AgentRunResult:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        messages: list[LLMMessage] = [
+            LLMMessage(role="system", content=_build_system_prompt()),
+            LLMMessage(role="user", content=initial_user_message),
+        ]
+
+        attempts: list[AgentAttempt] = []
+        last_ir: Optional[CircuitIR] = None
+        last_proj: Optional[GeneratedProject] = None
+        last_erc: Optional[VerificationReport] = None
+        last_drc: Optional[VerificationReport] = None
+        last_code = ""
+        succeeded = False
+
+        for attempt_num in range(1, max(1, max_attempts) + 1):
+            resp = self.provider.generate(messages)
+            code = extract_python_code(resp.content)
+            last_code = code
+            messages.append(LLMMessage(role="assistant", content=resp.content))
+
+            try:
+                ir = execute_builder_code(code, existing_ir=existing_ir)
+            except SandboxError as exc:
+                attempts.append(AgentAttempt(attempt=attempt_num, code=code, error=str(exc)))
+                messages.append(
+                    LLMMessage(
+                        role="user",
+                        content=(
+                            f"Attempt {attempt_num} failed during execution:\n{exc}\n\n"
+                            "Fix the error and return ONLY the corrected ```python ... ``` code block."
+                        ),
+                    )
+                )
+                continue
+
+            last_ir = ir
+            proj = generate_kicad_project(ir, out_dir)
+            last_proj = proj
+
+            erc_res: Optional[VerificationReport] = None
+            drc_res: Optional[VerificationReport] = None
+            layout_errors: list[dict] = []
+
+            if self.run_kicad_checks:
+                erc_res = run_erc(proj.sch_path)
+                drc_res = run_drc(proj.pcb_path)
+                last_erc = erc_res
+                last_drc = drc_res
+                layout_errors = [
+                    v
+                    for v in drc_res.violations
+                    if v.get("severity") == "error" and v.get("type") != "unconnected_items"
+                ]
+
+            erc_ok = erc_res is None or (erc_res.passed and erc_res.error_count == 0)
+            drc_ok = len(layout_errors) == 0
+
+            if erc_ok and drc_ok:
+                attempts.append(
+                    AgentAttempt(
+                        attempt=attempt_num,
+                        code=code,
+                        erc_passed=erc_res.passed if erc_res else None,
+                        erc_errors=erc_res.error_count if erc_res else 0,
+                        drc_layout_errors=0,
+                        succeeded=True,
+                    )
+                )
+                succeeded = True
+                break
+
+            # Build concise error feedback for the next auto-fix iteration
+            feedback_parts: list[str] = []
+            if not erc_ok and erc_res is not None:
+                erc_msgs = [
+                    f"- [{v.get('type')}] {v.get('description')}"
+                    for v in erc_res.violations
+                    if v.get("severity") == "error"
+                ]
+                feedback_parts.append("KiCad ERC errors:\n" + "\n".join(erc_msgs[:10]))
+            if not drc_ok:
+                drc_msgs = [
+                    f"- [{v.get('type')}] {v.get('description')}"
+                    for v in layout_errors[:10]
+                ]
+                feedback_parts.append("KiCad DRC layout errors:\n" + "\n".join(drc_msgs))
+
+            feedback = "\n\n".join(feedback_parts)
+            attempts.append(
+                AgentAttempt(
+                    attempt=attempt_num,
+                    code=code,
+                    error=feedback,
+                    erc_passed=erc_res.passed if erc_res else None,
+                    erc_errors=erc_res.error_count if erc_res else 0,
+                    drc_layout_errors=len(layout_errors),
+                    succeeded=False,
+                )
+            )
+            messages.append(
+                LLMMessage(
+                    role="user",
+                    content=(
+                        f"Attempt {attempt_num} produced KiCad verification errors:\n{feedback}\n\n"
+                        "Fix these electrical/layout errors and return ONLY the corrected ```python ... ``` code block."
+                    ),
+                )
+            )
+
+        diff = diff_circuits(existing_ir, last_ir) if (existing_ir is not None and last_ir is not None) else None
+        explanation_md = (
+            explain_circuit_markdown(last_ir, diff=diff, erc=last_erc, drc=last_drc)
+            if last_ir is not None
+            else "# Design Failed\n\nAll attempts failed before producing a valid CircuitIR.\n"
+        )
+
+        explanation_path = out_dir / "EXPLANATION.md"
+        explanation_path.write_text(explanation_md, encoding="utf-8")
+
+        code_path = out_dir / "builder_code.py"
+        code_path.write_text(last_code + "\n", encoding="utf-8")
+
+        return AgentRunResult(
+            prompt=prompt,
+            provider=self.provider.provider_name,
+            model=self.provider.model,
+            succeeded=succeeded,
+            ir=last_ir,
+            explanation_md=explanation_md,
+            diff=diff,
+            erc=last_erc,
+            drc=last_drc,
+            out_dir=str(out_dir),
+            schematic_path=str(last_proj.sch_path) if last_proj else None,
+            pcb_path=str(last_proj.pcb_path) if last_proj else None,
+            explanation_path=str(explanation_path),
+            code_path=str(code_path),
+            attempts=attempts,
+        )
