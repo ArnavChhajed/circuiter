@@ -96,6 +96,7 @@ class BenchmarkTask(BaseModel):
     title: str
     prompt: str
     expected_rule_id: Optional[str] = None
+    required_parts: list[str] = Field(default_factory=list)
 
 
 class BenchmarkTaskResult(BaseModel):
@@ -139,48 +140,56 @@ BENCHMARK_TASKS: list[BenchmarkTask] = [
         category="design",
         title="USB-C 3.3V power breakout",
         prompt="Simple USB-C 5V to 3.3V AMS1117 power supply board",
+        required_parts=["USB", "AMS1117"],
     ),
     BenchmarkTask(
         task_id="D02",
         category="design",
         title="USB-C 3.3V power board with status LED",
         prompt="USB-C 3.3V power regulator board with a green status LED",
+        required_parts=["USB", "AMS1117", "LED"],
     ),
     BenchmarkTask(
         task_id="D03",
         category="design",
         title="ESP32-C3 Wi-Fi mini board",
         prompt="Compact ESP32-C3 Wi-Fi microcontroller board powered by USB-C",
+        required_parts=["USB", "ESP32"],
     ),
     BenchmarkTask(
         task_id="D04",
         category="design",
         title="ESP32-C3 + BME280 weather node",
         prompt="ESP32-C3 Wi-Fi board with BME280 temperature and humidity sensor",
+        required_parts=["USB", "ESP32", "BME280"],
     ),
     BenchmarkTask(
         task_id="D05",
         category="design",
         title="ESP32-C3 + BME280 + status LED",
         prompt="ESP32-C3 environmental sensor board with BME280 and green power LED",
+        required_parts=["USB", "ESP32", "BME280", "LED"],
     ),
     BenchmarkTask(
         task_id="D06",
         category="design",
         title="ESP32-C3 + reset button",
         prompt="ESP32-C3 USB-C board with a tactile reset button",
+        required_parts=["USB", "ESP32", "SW"],
     ),
     BenchmarkTask(
         task_id="D07",
         category="design",
         title="ESP32-C3 + BME280 + LED + reset",
         prompt="ESP32-C3 weather sensor board with BME280, green status LED, and reset button",
+        required_parts=["USB", "ESP32", "BME280", "LED", "SW"],
     ),
     BenchmarkTask(
         task_id="D08",
         category="design",
         title="Low-voltage power + reset switch",
         prompt="USB-C 3.3V power board with a push-button switch and indicator LED",
+        required_parts=["USB", "AMS1117", "LED", "SW"],
     ),
     # --- 6 edit-existing-board tasks ---
     BenchmarkTask(
@@ -188,36 +197,42 @@ BENCHMARK_TASKS: list[BenchmarkTask] = [
         category="edit",
         title="Add green status LED to ESP32 sensor board",
         prompt="Add a green 3.3V status LED indicator",
+        required_parts=["LED"],
     ),
     BenchmarkTask(
         task_id="E02",
         category="edit",
         title="Add reset push-button to ESP32 sensor board",
         prompt="Add a tactile reset push-button wired to ESP_EN",
+        required_parts=["SW"],
     ),
     BenchmarkTask(
         task_id="E03",
         category="edit",
         title="Add LED power indicator to sensor board",
         prompt="Add a power indicator LED on the 3.3V rail",
+        required_parts=["LED"],
     ),
     BenchmarkTask(
         task_id="E04",
         category="edit",
         title="Add momentary reset button",
         prompt="Add a momentary reset button to restart the ESP32",
+        required_parts=["SW"],
     ),
     BenchmarkTask(
         task_id="E05",
         category="edit",
         title="Add extra status LED with current-limiting resistor",
         prompt="Add a green status LED with a 1k resistor on 3V3",
+        required_parts=["LED"],
     ),
     BenchmarkTask(
         task_id="E06",
         category="edit",
         title="Add boot/reset tactile switch",
         prompt="Add a tactile reset switch connected to ESP_EN and GND",
+        required_parts=["SW"],
     ),
     # --- 3 datasheet-error-catching tasks ---
     BenchmarkTask(
@@ -322,6 +337,20 @@ def _run_safety_block_task(task: BenchmarkTask) -> BenchmarkTaskResult:
     )
 
 
+def _missing_required_parts(components: list, required_parts: list[str]) -> list[str]:
+    """Return any required part keywords missing from the given component list."""
+    corpus = [
+        f"{c.ref} {c.name} {c.value} {c.footprint} {c.role_simple}".upper()
+        for c in components
+    ]
+    missing: list[str] = []
+    for req in required_parts:
+        key = req.upper()
+        if not any(key in entry for entry in corpus):
+            missing.append(req)
+    return missing
+
+
 def run_benchmark(
     *,
     provider_name: str = "demo",
@@ -344,8 +373,18 @@ def run_benchmark(
             if task.category == "design":
                 res = agent.design(task.prompt, work_root / task.task_id, max_attempts=2)
                 ds_ok = res.datasheet_report.passed if res.datasheet_report else True
-                ok = res.succeeded and ds_ok
-                detail = f"ERC/DRC/Spec clean ({len(res.attempts)} attempt)" if ok else f"Failed: {res.attempts[-1].error if res.attempts else 'unknown'}"
+                missing_parts = (
+                    _missing_required_parts(res.ir.components, task.required_parts)
+                    if res.ir is not None
+                    else list(task.required_parts)
+                )
+                ok = res.succeeded and ds_ok and not missing_parts
+                if ok:
+                    detail = f"ERC/DRC/Spec clean ({len(res.attempts)} attempt)"
+                elif missing_parts:
+                    detail = f"Missing requested parts: {', '.join(missing_parts)}"
+                else:
+                    detail = f"Failed: {res.attempts[-1].error if res.attempts else 'unknown'}"
                 results.append(
                     BenchmarkTaskResult(
                         task_id=task.task_id,
@@ -363,13 +402,20 @@ def run_benchmark(
                     if res.diff
                     else []
                 )
-                has_diff = bool(added_refs)
-                ok = res.succeeded and ds_ok and has_diff
-                detail = (
-                    f"Added {', '.join(added_refs)}"
-                    if ok
-                    else f"Failed edit (succeeded={res.succeeded}, ds_ok={ds_ok})"
+                added_comps = (
+                    [c for c in res.ir.components if c.ref in set(added_refs)]
+                    if res.ir is not None
+                    else []
                 )
+                missing_parts = _missing_required_parts(added_comps, task.required_parts)
+                has_diff = bool(added_refs)
+                ok = res.succeeded and ds_ok and has_diff and not missing_parts
+                if ok:
+                    detail = f"Added {', '.join(added_refs)}"
+                elif missing_parts:
+                    detail = f"Added {', '.join(added_refs) or 'nothing'}, missing requested: {', '.join(missing_parts)}"
+                else:
+                    detail = f"Failed edit (succeeded={res.succeeded}, ds_ok={ds_ok})"
                 results.append(
                     BenchmarkTaskResult(
                         task_id=task.task_id,
