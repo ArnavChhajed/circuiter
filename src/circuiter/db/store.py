@@ -424,13 +424,36 @@ class DatabaseStore:
                 {
                     "board_id": r["board_id"],
                     "project_name": r["project_name"],
-                    "version": r["version"],
+                    "summary_simple": ir.get("summary_simple", ""),
+                    "component_count": len(ir.get("components", [])),
                     "components": len(ir.get("components", [])),
                     "nets": len(ir.get("nets", [])),
+                    "version": r["version"],
                     "updated_at": r["updated_at"],
                 }
             )
         return out
+
+    def fail_stale_jobs(self, reason: str = "Server restarted before job completed.") -> int:
+        """Mark any leftover queued/running jobs from a previous process as failed."""
+        rows = self._execute(
+            "SELECT job_id FROM jobs WHERE status IN ('queued', 'running')",
+            (),
+            fetch="all",
+        )
+        now = _utc_now()
+        for r in rows:
+            jid = str(r["job_id"])
+            self.append_job_event(
+                jid,
+                "failed",
+                {"job_id": jid, "status": "failed", "stage": "failed", "error": reason},
+            )
+            self._execute(
+                "UPDATE jobs SET status = 'failed', stage = 'failed', message = ?, error = ?, updated_at = ? WHERE job_id = ?",
+                (reason, reason, now, jid),
+            )
+        return len(rows)
 
     # ── Async Background Jobs & SSE Events ──────────────────────────────────
 
