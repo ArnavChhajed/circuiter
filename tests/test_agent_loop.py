@@ -31,6 +31,12 @@ def test_sandbox_blocks_imports_dunders_and_forbidden_calls() -> None:
     with pytest.raises(SandboxError, match="forbidden"):
         execute_builder_code("open('/etc/passwd').read()")
 
+    with pytest.raises(SandboxError, match="While"):
+        execute_builder_code("while True:\n    pass")
+
+    with pytest.raises(SandboxError, match="Exponentiation"):
+        execute_builder_code("x = 9 ** 9")
+
 
 def test_provider_adapters_with_mocked_http() -> None:
     def _openai_handler(request: httpx.Request) -> httpx.Response:
@@ -141,6 +147,9 @@ def test_demo_agent_design_and_edit_with_hardware_diff_and_cli(tmp_path: Path) -
     assert (design_dir / "EXPLANATION.md").exists()
 
     # 2. Edit the generated board via CLI `circuiter edit` to add a green status LED
+    # First verify in-place overwrite is rejected
+    assert cli_main(["edit", str(ir_files[0]), "Add a green status LED", "-o", str(design_dir), "--provider", "demo"]) == 1
+
     edit_dir = tmp_path / "esp32_edited"
     rc_edit = cli_main(
         [
@@ -158,3 +167,40 @@ def test_demo_agent_design_and_edit_with_hardware_diff_and_cli(tmp_path: Path) -
     assert "What Changed (Hardware Diff)" in explanation
     assert "D_STATUS" in explanation
     assert "R_STATUS" in explanation
+
+    # 3. Edit the board that already has a status LED to add a reset button -> must wire to ESP_EN
+    edited_ir_file = next(edit_dir.glob("*.circuiter.json"))
+    reset_dir = tmp_path / "esp32_reset"
+    rc_reset = cli_main(
+        [
+            "edit",
+            str(edited_ir_file),
+            "Add a reset push-button",
+            "-o",
+            str(reset_dir),
+            "--provider",
+            "demo",
+        ]
+    )
+    assert rc_reset == 0
+    reset_ir_text = next(reset_dir.glob("*.circuiter.json")).read_text(encoding="utf-8")
+    assert "SW_RST" in reset_ir_text
+    assert "ESP_EN" in reset_ir_text
+
+
+def test_gemini_error_does_not_leak_api_key() -> None:
+    secret = "SUPER_SECRET_GEMINI_KEY_12345"
+
+    def _err_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("x-goog-api-key") == secret
+        assert secret not in str(request.url)
+        return httpx.Response(403, json={"error": "forbidden"})
+
+    gm = GeminiProvider(
+        api_key=secret,
+        http_client=httpx.Client(transport=httpx.MockTransport(_err_handler)),
+    )
+    with pytest.raises(RuntimeError) as exc_info:
+        gm.generate([LLMMessage(role="user", content="hi")])
+    assert secret not in str(exc_info.value)
+
