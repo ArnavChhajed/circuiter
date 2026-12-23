@@ -368,6 +368,15 @@ class DemoProvider:
                     ]
                 )
 
+        if (want_oled or want_qwiic) and not want_bme280:
+            lines.extend(["", "# 4.7k I2C bus pull-up resistors for OLED/Qwiic", "add_i2c_pullups(b)"])
+            if want_esp32:
+                lines.extend(
+                    [
+                        'b.connect("I2C_SDA", ("U2", "GPIO8_SDA"), description_simple="I2C data bus")',
+                        'b.connect("I2C_SCL", ("U2", "GPIO9_SCL"), description_simple="I2C clock bus")',
+                    ]
+                )
         if want_oled:
             lines.extend(["", "# 4-pin SSD1306 I2C OLED display header", "add_oled_display_header(b)"])
         if want_qwiic:
