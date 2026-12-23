@@ -6,7 +6,7 @@ AI-native PCB design engine that turns plain-English descriptions (and edits to 
 
 ---
 
-## What is built so far (Days 1–3)
+## What is built so far (Days 1–4)
 
 | Area | File | What it does |
 |---|---|---|
@@ -20,6 +20,9 @@ AI-native PCB design engine that turns plain-English descriptions (and edits to 
 | **AST Builder Sandbox** | `src/circuiter/agent/sandbox.py` | Blocks imports, dunder access, and dangerous builtins before running LLM-generated `CircuitBuilder` Python code. |
 | **ERC/DRC Auto-Fix Agent** | `src/circuiter/agent/loop.py` | Runs `prompt -> Python Builder API -> KiCad 8 -> kicad-cli ERC/DRC -> auto-fix retry loop` and logs every attempt trace for future fine-tuning. |
 | **Plain-English Explainer** | `src/circuiter/agent/explainer.py` | Generates `EXPLANATION.md`: board snapshot, power flow, BOM table with JLCPCB Basic/price/role, engineering trade-offs, and PR-style Hardware Diff on edits. |
+| **Rule-Based Placement** | `src/circuiter/pcb/placement.py` | Places edge connectors, RF/antenna keepouts, regulators, heat-sensitive sensors, and decoupling caps with collision-free courtyard spacing. |
+| **2-Layer PCB Autorouter** | `src/circuiter/pcb/router.py` | Prim's MST + 2-layer `F.Cu`/`B.Cu` grid A* router (with Freerouting CLI support) emitting real KiCad 8 copper segments and vias. |
+| **JLCPCB Fab Exporter** | `src/circuiter/pcb/fab_export.py` | Exports Gerbers, Excellon `.drl` drill files, ready-to-upload `gerbers.zip`, grouped `bom_jlcpcb.csv`, and `cpl_jlcpcb.csv` pick-and-place files. |
 | **KiCad S-Expr Engine** | `src/circuiter/kicad/sexpr.py` | Deterministic tokenizer and parser for KiCad S-expression files. |
 | **KiCad 8 Generator** | `src/circuiter/kicad/generator.py` | Turns `CircuitIR` into self-contained KiCad 8 `.kicad_pro`, `.kicad_sch`, `.kicad_pcb` (using exact EasyEDA `PadSpec` pads when present), and `.circuiter.json` files. |
 | **KiCad 8 Parser** | `src/circuiter/kicad/parser.py` | Reads `.kicad_sch` + `.kicad_pcb` (preserving exact pad geometries) back into compact `CircuitIR` JSON. |
@@ -77,6 +80,12 @@ circuiter design "ESP32-C3 Wi-Fi board with BME280 temperature sensor" -o out/my
 
 # Edit an existing board and get a PR-style Hardware Diff + updated EXPLANATION.md
 circuiter edit out/my_board/*.circuiter.json "Add a green 3.3V status LED" -o out/my_board_v2
+
+# Autoroute 2-layer copper traces & vias on a generated KiCad 8 PCB
+circuiter route out/my_board/*.kicad_pcb -o out/my_board/routed.kicad_pcb
+
+# Export a ready-to-order JLCPCB package (gerbers.zip, bom_jlcpcb.csv, cpl_jlcpcb.csv)
+circuiter export-fab out/my_board/*.circuiter.json --pcb out/my_board/routed.kicad_pcb -o out/my_board_fab
 ```
 
 ---
@@ -86,7 +95,7 @@ circuiter edit out/my_board/*.circuiter.json "Add a green 3.3V status LED" -o ou
 - [x] **Day 1:** Private repo, Circuit IR, Python Builder API, Hardware Diff, KiCad 8 generator/parser, `kicad-cli` ERC/DRC integration
 - [x] **Day 2:** Free JLCPCB/LCSC sourcing engine (`jlcsearch.tscircuit.com`), EasyEDA real pad footprint converter + disk cache, and datasheet-verified pinout library
 - [x] **Day 3:** Provider-agnostic LLM agent loop (OpenAI/Anthropic/Gemini + keyless demo mode), AST sandbox, `kicad-cli` ERC/DRC auto-fix loop, plain-English `EXPLANATION.md`, and edit-with-diff CLI
-- [ ] **Day 4:** Rule-based placement + Freerouting CLI autorouter + Gerber/BOM/JLCPCB CPL export
+- [x] **Day 4:** Rule-based PCB placement, 2-layer A* / Freerouting copper autorouter, and JLCPCB Gerber/drill/ZIP/BOM/CPL manufacturing export
 - [ ] **Day 5:** Datasheet spec checker, verified trace logger (for future fine-tuning), and 20-task benchmark
 - [ ] **Day 6:** Web app (FastAPI backend + Next.js/React frontend with schematic/PCB/Gerber viewer, BOM, diff view, "Why" panel)
 - [ ] **Day 7:** MCP server endpoint + end-to-end validation across reference boards

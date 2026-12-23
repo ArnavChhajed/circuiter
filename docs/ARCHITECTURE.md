@@ -65,4 +65,10 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **ERC/DRC auto-fix loop (`src/circuiter/agent/loop.py`):** Runs up to `max_attempts` rounds of `LLM -> sandbox -> KiCad 8 -> kicad-cli ERC/DRC`, feeding exact execution or KiCad error messages back to the LLM until ERC passes with 0 errors and DRC has 0 layout errors, while saving `builder_code.py`, `EXPLANATION.md`, and structured `AgentAttempt` traces for Day 5's fine-tuning dataset.
 - **Plain-English explainer (`src/circuiter/agent/explainer.py`):** Renders `EXPLANATION.md` with board snapshot, power flow, BOM table (including JLCPCB Basic status and plain-English role), engineering trade-offs, and a PR-style `CircuitDiff` whenever editing an existing board.
 
+### 8. How Day 4's Placement, 2-Layer Autorouter & JLCPCB Fab Export Work
+- **Rule-based placement (`src/circuiter/pcb/placement.py`):** Places edge connectors on the bottom edge, RF/Wi-Fi MCUs near the top edge, voltage regulators near power input, heat-sensitive sensors away from regulators, and decoupling capacitors right beside their target ICs, resolving courtyard collisions deterministically.
+- **2-layer autorouter (`src/circuiter/pcb/router.py`):** Extracts exact board bounds, nets, and pad coordinates from `.kicad_pcb`, decomposes each net with Prim's MST, and routes `0.25 mm` traces on a `0.5 mm` 2-layer grid (`F.Cu` horizontal preference, `B.Cu` vertical preference) with `0.6 mm / 0.3 mm` vias—plus an optional Freerouting CLI wrapper (`route_with_freerouting`).
+- **JLCPCB fab export (`src/circuiter/pcb/fab_export.py`):** Runs `kicad-cli` Gerber + Excellon drill exports, zips them into `*_gerbers.zip`, and writes JLCPCB-formatted grouped `bom_jlcpcb.csv` and `cpl_jlcpcb.csv` pick-and-place files.
+
+
 

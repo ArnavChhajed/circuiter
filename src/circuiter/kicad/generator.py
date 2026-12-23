@@ -358,22 +358,15 @@ def _generate_pcb(ir: CircuitIR) -> str:
         ]
     )
 
-    # Auto-place components inside the board if explicit x_mm/y_mm not set
-    n_comps = max(len(ir.components), 1)
-    cols = max(1, math.ceil(math.sqrt(n_comps)))
-    rows = max(1, math.ceil(n_comps / cols))
-    margin_x = 7.0
-    margin_y = 7.0
-    usable_w = max(board_w - 2 * margin_x, 10.0)
-    usable_h = max(board_h - 2 * margin_y, 10.0)
-    step_x = usable_w / max(cols - 1, 1) if cols > 1 else 0.0
-    step_y = usable_h / max(rows - 1, 1) if rows > 1 else 0.0
+    # Auto-place components using rule-based placement if any component lacks explicit coordinates
+    if any(c.x_mm is None or c.y_mm is None for c in ir.components):
+        from circuiter.pcb.placement import auto_place_board
+
+        ir = auto_place_board(ir)
 
     for idx, comp in enumerate(ir.components):
-        col = idx % cols
-        row = idx // cols
-        cx = comp.x_mm if comp.x_mm is not None else round(origin_x + margin_x + col * step_x, 2)
-        cy = comp.y_mm if comp.y_mm is not None else round(origin_y + margin_y + row * step_y, 2)
+        cx = comp.x_mm if comp.x_mm is not None else round(origin_x + board_w / 2.0, 2)
+        cy = comp.y_mm if comp.y_mm is not None else round(origin_y + board_h / 2.0, 2)
         fp_uuid = _stable_uuid(f"{ir.project_name}:fp:{comp.ref}")
         if comp.pads:
             pad_specs = comp.pads
@@ -496,10 +489,16 @@ def generate_kicad_project(ir: CircuitIR, out_dir: str | Path) -> GeneratedProje
         if path.parent != target:
             raise ValueError(f"Generated file path {path} escapes output directory {target}.")
 
-    pro_path.write_text(_generate_project_file(ir), encoding="utf-8")
-    sch_path.write_text(_generate_schematic(ir), encoding="utf-8")
-    pcb_path.write_text(_generate_pcb(ir), encoding="utf-8")
-    ir_path.write_text(ir.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    placed_ir = ir
+    if any(c.x_mm is None or c.y_mm is None for c in ir.components):
+        from circuiter.pcb.placement import auto_place_board
+
+        placed_ir = auto_place_board(ir)
+
+    pro_path.write_text(_generate_project_file(placed_ir), encoding="utf-8")
+    sch_path.write_text(_generate_schematic(placed_ir), encoding="utf-8")
+    pcb_path.write_text(_generate_pcb(placed_ir), encoding="utf-8")
+    ir_path.write_text(placed_ir.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
     return GeneratedProject(
         out_dir=target,

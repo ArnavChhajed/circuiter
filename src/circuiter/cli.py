@@ -63,6 +63,15 @@ def main(argv: list[str] | None = None) -> int:
     p_edit.add_argument("--model", default=None, help="Optional model override")
     p_edit.add_argument("--max-attempts", type=int, default=3, help="Max auto-fix iterations")
 
+    p_route = sub.add_parser("route", help="Autoroute copper traces and vias on a KiCad 8 .kicad_pcb file.")
+    p_route.add_argument("pcb", type=Path, help="Path to .kicad_pcb file")
+    p_route.add_argument("-o", "--output", type=Path, default=None, help="Optional output .kicad_pcb path (default: in-place)")
+
+    p_fab = sub.add_parser("export-fab", help="Export JLCPCB Gerbers, Excellon drill files, ZIP, BOM CSV, and CPL CSV.")
+    p_fab.add_argument("ir_json", type=Path, help="Path to .circuiter.json file")
+    p_fab.add_argument("--pcb", type=Path, required=True, help="Path to .kicad_pcb file")
+    p_fab.add_argument("-o", "--out-dir", type=Path, required=True, help="Output fabrication package directory")
+
     args = parser.parse_args(argv)
 
     if args.command == "parse":
@@ -184,6 +193,21 @@ def main(argv: list[str] | None = None) -> int:
         result = agent.edit(existing_ir, args.instruction, args.out_dir, max_attempts=args.max_attempts)
         print(result.explanation_md)
         return 0 if result.succeeded else 1
+
+    if args.command == "route":
+        from circuiter.pcb import route_pcb
+
+        route_res = route_pcb(args.pcb, out_pcb_path=args.output)
+        print(route_res.model_dump_json(indent=2))
+        return 0 if not route_res.unrouted_nets else 1
+
+    if args.command == "export-fab":
+        from circuiter.pcb import export_jlcpcb_fab_package
+
+        ir = CircuitIR.model_validate_json(args.ir_json.read_text(encoding="utf-8"))
+        pkg = export_jlcpcb_fab_package(ir, args.pcb, args.out_dir)
+        print(pkg.model_dump_json(indent=2))
+        return 0
 
     return 1
 
