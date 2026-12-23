@@ -1,0 +1,13 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+out/
+.circuiter_workspace/
+.env
+*.db
+*.db-wal
+*.db-shm

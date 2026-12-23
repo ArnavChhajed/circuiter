@@ -1,0 +1,23 @@
+services:
+  circuiter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      # Bind to localhost by default; terminate TLS in front (Caddy/nginx/cloud proxy) for production
+      - "127.0.0.1:${CIRCUITER_BIND_PORT:-8000}:8000"
+    environment:
+      CIRCUITER_HOST: "0.0.0.0"
+      CIRCUITER_PORT: "8000"
+      CIRCUITER_WORKSPACE: "/data/workspace"
+      CIRCUITER_REQUIRE_AUTH: "${CIRCUITER_REQUIRE_AUTH:-1}"
+      DATABASE_URL: "${DATABASE_URL:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+    volumes:
+      - circuiter_data:/data
+    restart: unless-stopped
+
+volumes:
+  circuiter_data:

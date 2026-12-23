@@ -110,6 +110,11 @@ Editing existing boards ("swap this LDO for a buck converter") is where engineer
 - **Reproducible QLoRA/LoRA Harness (`src/circuiter/data/finetune.py`, `scripts/train_lora.py`, `circuiter prepare-lora`):** Validates, SHA-256 deduplicates, and splits chat-SFT JSONL into `train.jsonl`/`val.jsonl` with reproducible QLoRA 4-bit NF4 presets for 14B–20B open-weight models (`qwen2.5-coder-14b`, `deepseek-coder-v2-lite-16b`, `qwen2.5-coder-7b`, `llama-3.1-8b`) and CPU `--dry-run` validation.
 - **Expanded 50-Task Hardware Benchmark (`src/circuiter/data/benchmark.py`, `circuiter benchmark --suite 50`):** Extends the 20-task suite to 50 tasks (`18` from-scratch designs, `14` iterative edits with Hardware Diff verification, `10` datasheet-error catches, and `8` safety-guardrail rejections).
 
+### 17. How Day 13's Fab Costing, Pre-Fab Sign-Off, Docker, CI & Security Hardening Work
+- **JLCPCB Cost Estimator (`src/circuiter/pcb/costing.py`, `circuiter estimate-cost`, `GET /api/boards/{id}/cost`):** Estimates 2-layer and 4-layer bare PCB fabrication, SMT setup (`$8.00`), per-solder-joint assembly, `$3.00` Extended-part feeder fees (`$0` for JLCPCB Basic parts), and BOM part costs with plain-English cost optimization tips.
+- **Pre-Fab Sign-Off Checklist (`src/circuiter/pcb/prefab.py`, `circuiter prefab-check`, `GET /api/boards/{id}/prefab-check`):** Verifies datasheet checks, KiCad ERC, KiCad DRC + zero unconnected items, LCSC sourcing coverage, board dimension bounds, `<= 24V DC` safety scope, and Gerber/BOM/CPL presence before ordering.
+- **Containerization, CI & Security Hardening (`Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `src/circuiter/agent/sandbox.py`, `src/circuiter/web/server.py`):** Ships a non-root Ubuntu 24.04 container with Python + KiCad 8 + OpenJDK 21 (for Freerouting) and `/api/health` readiness check, GitHub Actions CI running the full pytest suite against KiCad 8, HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`), and AST sandbox caps (`str.format`/`ClassDef` blocking, node/size caps, bounded `range()`).
+
 
 
 

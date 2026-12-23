@@ -76,6 +76,18 @@ def main(argv: list[str] | None = None) -> int:
     p_fab.add_argument("--pcb", type=Path, required=True, help="Path to .kicad_pcb file")
     p_fab.add_argument("-o", "--out-dir", type=Path, required=True, help="Output fabrication package directory")
 
+    p_cost = sub.add_parser("estimate-cost", help="Estimate JLCPCB PCB + PCBA total cost (Basic/Extended feeder fees + BOM).")
+    p_cost.add_argument("ir_json", type=Path, help="Path to .circuiter.json file")
+    p_cost.add_argument("--qty", type=int, default=5, help="Target board quantity (default: 5)")
+    p_cost.add_argument("--bare-only", action="store_true", help="Exclude SMT assembly and feeder fees")
+    p_cost.add_argument("--live", action="store_true", help="Fetch live unit prices from JLCPCB when missing")
+
+    p_prefab = sub.add_parser("prefab-check", help="Run pre-fabrication JLCPCB sign-off checklist.")
+    p_prefab.add_argument("ir_json", type=Path, help="Path to .circuiter.json file")
+    p_prefab.add_argument("--sch", type=Path, default=None, help="Optional .kicad_sch path for ERC")
+    p_prefab.add_argument("--pcb", type=Path, default=None, help="Optional .kicad_pcb path for DRC")
+    p_prefab.add_argument("--fab-dir", type=Path, default=None, help="Optional fab directory with Gerbers/BOM/CPL")
+
     p_check = sub.add_parser("check", help="Run datasheet & electrical sanity checks on a .circuiter.json board.")
     p_check.add_argument("ir_json", type=Path, help="Path to .circuiter.json file")
 
@@ -265,6 +277,22 @@ def main(argv: list[str] | None = None) -> int:
         pkg = export_jlcpcb_fab_package(ir, args.pcb, args.out_dir)
         print(pkg.model_dump_json(indent=2))
         return 0
+
+    if args.command == "estimate-cost":
+        from circuiter.pcb import estimate_jlcpcb_cost
+
+        ir = CircuitIR.model_validate_json(args.ir_json.read_text(encoding="utf-8"))
+        est = estimate_jlcpcb_cost(ir, quantity=args.qty, include_assembly=(not args.bare_only), live_lookup=args.live)
+        print(est.model_dump_json(indent=2))
+        return 0
+
+    if args.command == "prefab-check":
+        from circuiter.pcb import run_prefab_checklist
+
+        ir = CircuitIR.model_validate_json(args.ir_json.read_text(encoding="utf-8"))
+        rep = run_prefab_checklist(ir, sch_path=args.sch, pcb_path=args.pcb, fab_dir=args.fab_dir)
+        print(rep.model_dump_json(indent=2))
+        return 0 if rep.ready_to_order else 1
 
     if args.command == "check":
         from circuiter.checks import run_datasheet_checks

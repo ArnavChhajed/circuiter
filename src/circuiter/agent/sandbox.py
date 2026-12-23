@@ -25,8 +25,22 @@ class SandboxError(RuntimeError):
     """Raised when LLM-generated code violates sandbox rules or fails to produce a CircuitIR."""
 
 
+_MAX_CODE_BYTES = 128_000
+_MAX_AST_NODES = 4000
+_MAX_RANGE_LEN = 10_000
+
+
+def _bounded_range(*args: int) -> range:
+    r = range(*args)
+    if len(r) > _MAX_RANGE_LEN:
+        raise SandboxError(f"range() size {len(r)} exceeds sandbox limit ({_MAX_RANGE_LEN}).")
+    return r
+
+
 _FORBIDDEN_CALLS = {
     "__import__",
+    "breakpoint",
+    "bytearray",
     "compile",
     "delattr",
     "dir",
@@ -36,9 +50,18 @@ _FORBIDDEN_CALLS = {
     "globals",
     "input",
     "locals",
+    "memoryview",
+    "object",
     "open",
     "setattr",
+    "super",
+    "type",
     "vars",
+}
+
+_FORBIDDEN_ATTRS = {
+    "format",
+    "format_map",
 }
 
 _SAFE_BUILTINS: dict[str, Any] = {
@@ -57,7 +80,7 @@ _SAFE_BUILTINS: dict[str, Any] = {
     "list": list,
     "max": max,
     "min": min,
-    "range": range,
+    "range": _bounded_range,
     "round": round,
     "set": set,
     "sorted": sorted,
@@ -78,20 +101,45 @@ def extract_python_code(text: str) -> str:
 
 def validate_builder_ast(code: str) -> ast.Module:
     """Parse and validate that code contains no imports, dunder access, or forbidden calls."""
+    if len(code.encode("utf-8")) > _MAX_CODE_BYTES:
+        raise SandboxError(f"Generated builder code exceeds max size ({_MAX_CODE_BYTES} bytes).")
     try:
         tree = ast.parse(code, mode="exec")
     except SyntaxError as exc:
         raise SandboxError(f"Syntax error in generated builder code: {exc}") from exc
 
+    node_count = 0
     for node in ast.walk(tree):
+        node_count += 1
+        if node_count > _MAX_AST_NODES:
+            raise SandboxError(f"Generated builder code exceeds AST complexity limit ({_MAX_AST_NODES} nodes).")
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             raise SandboxError("Imports are not allowed in CircuitBuilder sandbox code.")
         if isinstance(node, ast.While):
             raise SandboxError("While loops are not allowed in CircuitBuilder sandbox code.")
+        if isinstance(
+            node,
+            (
+                ast.ClassDef,
+                ast.AsyncFunctionDef,
+                ast.Await,
+                ast.Yield,
+                ast.YieldFrom,
+                ast.Global,
+                ast.Nonlocal,
+                ast.Delete,
+                ast.With,
+                ast.AsyncWith,
+            ),
+        ):
+            raise SandboxError(f"Statement '{type(node).__name__}' is not allowed in CircuitBuilder sandbox code.")
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
             raise SandboxError("Exponentiation operator is not allowed in CircuitBuilder sandbox code.")
-        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            raise SandboxError(f"Dunder attribute access '{node.attr}' is forbidden in sandbox.")
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("__"):
+                raise SandboxError(f"Dunder attribute access '{node.attr}' is forbidden in sandbox.")
+            if node.attr in _FORBIDDEN_ATTRS:
+                raise SandboxError(f"Attribute '{node.attr}' is forbidden in sandbox.")
         if isinstance(node, ast.Name) and node.id.startswith("__"):
             raise SandboxError(f"Dunder name '{node.id}' is forbidden in sandbox.")
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
