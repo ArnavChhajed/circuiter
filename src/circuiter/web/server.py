@@ -52,6 +52,7 @@ from circuiter.parts.jlcsearch import JLCSearchClient
 from circuiter.parts.verified_library import list_verified_parts
 from circuiter.pcb.fab_export import (
     _sync_placements_from_pcb,
+    detect_pcb_origin,
     export_jlcpcb_bom,
     export_jlcpcb_cpl,
     export_jlcpcb_fab_package,
@@ -111,6 +112,106 @@ def _serialize_verif(rep: Any) -> Optional[dict[str, Any]]:
         "warning_count": int(getattr(rep, "warning_count", 0)),
         "violations": list(getattr(rep, "violations", [])),
     }
+
+
+def _patch_footprint_positions_in_pcb(
+    pcb_text: str,
+    moves: dict[str, tuple[float, float, Optional[float]]],
+) -> str:
+    """Update top-level `(at X Y [ROT])` inside moved `(footprint ...)` blocks without rewriting the project."""
+
+    def _rewrite_fp(block: str) -> str:
+        tree = parse_sexpr(block)
+        if not isinstance(tree, list) or not tree or tree[0] != "footprint":
+            return block
+        ref = ""
+        for prop in find_all(tree, "property"):
+            if len(prop) >= 3 and str(prop[1]) == "Reference":
+                ref = str(prop[2])
+                break
+        if not ref:
+            for fpt in find_all(tree, "fp_text"):
+                if len(fpt) >= 3 and str(fpt[1]) == "reference":
+                    ref = str(fpt[2])
+                    break
+        if ref not in moves:
+            return block
+        nx, ny, nrot = moves[ref]
+        # Locate the footprint's direct child `(at ...)` at depth 1 inside `block`
+        d = 0
+        s_flag = False
+        e_flag = False
+        at_start = None
+        at_end = None
+        for idx, ch in enumerate(block):
+            if s_flag:
+                if e_flag:
+                    e_flag = False
+                elif ch == "\\":
+                    e_flag = True
+                elif ch == '"':
+                    s_flag = False
+                continue
+            if ch == '"':
+                s_flag = True
+            elif ch == "(":
+                d += 1
+                if d == 2 and block[idx : idx + 4] in ("(at ", "(at\t", "(at\n"):
+                    at_start = idx
+            elif ch == ")":
+                if d == 2 and at_start is not None:
+                    at_end = idx + 1
+                    break
+                d -= 1
+        if at_start is None or at_end is None:
+            return block
+        old_at = parse_sexpr(block[at_start:at_end])
+        rot = nrot
+        if rot is None and isinstance(old_at, list) and len(old_at) >= 4:
+            try:
+                rot = float(old_at[3])
+            except ValueError:
+                rot = 0.0
+        new_at = f"(at {nx:.3f} {ny:.3f} {rot:.1f})" if rot is not None else f"(at {nx:.3f} {ny:.3f})"
+        return block[:at_start] + new_at + block[at_end:]
+
+    n = len(pcb_text)
+    res: list[str] = []
+    cursor = 0
+    i = 0
+    in_str = False
+    esc = False
+    depth = 0
+    fp_start: Optional[int] = None
+    while i < n:
+        ch = pcb_text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            if fp_start is None and depth == 2 and pcb_text[i : i + 11] in ("(footprint ", "(footprint\n", "(footprint\t"):
+                fp_start = i
+        elif ch == ")":
+            if fp_start is not None and depth == 2:
+                res.append(pcb_text[cursor:fp_start])
+                res.append(_rewrite_fp(pcb_text[fp_start : i + 1]))
+                cursor = i + 1
+                fp_start = None
+            depth -= 1
+        i += 1
+    res.append(pcb_text[cursor:])
+    return "".join(res)
 
 
 def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
@@ -926,33 +1027,47 @@ def create_app(
 
             # Sync current placements from the existing PCB first so unmoved parts stay put
             synced = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir.model_copy(deep=True)
+            ox, oy = detect_pcb_origin(pcb_path) if pcb_path.exists() else (BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM)
             by_ref = {c.ref: c for c in synced.components}
             moved_refs: list[str] = []
+            pcb_moves: dict[str, tuple[float, float, Optional[float]]] = {}
             for mv in req.moves:
                 comp = by_ref.get(mv.ref)
                 if comp is None:
                     raise HTTPException(status_code=404, detail=f"Component '{mv.ref}' not found on board.")
                 clamped_x = max(2.0, min(synced.board.width_mm - 2.0, float(mv.x_mm)))
                 clamped_y = max(2.0, min(synced.board.height_mm - 2.0, float(mv.y_mm)))
-                comp.x_mm = round(BOARD_ORIGIN_X_MM + clamped_x, 3)
-                comp.y_mm = round(BOARD_ORIGIN_Y_MM + clamped_y, 3)
-                if mv.rotation_deg is not None:
-                    comp.rotation_deg = float(mv.rotation_deg) % 360.0
+                comp.x_mm = round(ox + clamped_x, 3)
+                comp.y_mm = round(oy + clamped_y, 3)
+                rot_val = float(mv.rotation_deg) % 360.0 if mv.rotation_deg is not None else None
+                if rot_val is not None:
+                    comp.rotation_deg = rot_val
+                pcb_moves[comp.ref] = (comp.x_mm, comp.y_mm, rot_val)
                 moved_refs.append(comp.ref)
 
-            proj = generate_kicad_project(synced, bdir)
+            if pcb_path.exists():
+                patched = _patch_footprint_positions_in_pcb(pcb_path.read_text(encoding="utf-8"), pcb_moves)
+                pcb_path.write_text(patched, encoding="utf-8")
+                (bdir / f"{synced.project_name}.circuiter.json").write_text(
+                    synced.model_dump_json(indent=2), encoding="utf-8"
+                )
+                target_pcb = pcb_path
+            else:
+                proj = generate_kicad_project(synced, bdir)
+                target_pcb = proj.pcb_path
+
             has_kicad = _kicad_available()
             route_stats = None
             drc_dict = None
             routed_cleanly = False
             if req.auto_route:
-                rr = autoroute_pcb(proj.pcb_path)
+                rr = autoroute_pcb(target_pcb)
                 route_stats = rr.model_dump()
                 routed_cleanly = len(rr.unrouted_nets) == 0
             if has_kicad:
-                drc_dict = _serialize_verif(run_drc(proj.pcb_path))
+                drc_dict = _serialize_verif(run_drc(target_pcb))
 
-            _refresh_fab(synced, proj.pcb_path, bdir, allow_export=routed_cleanly)
+            _refresh_fab(synced, target_pcb, bdir, allow_export=routed_cleanly)
 
             now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
             next_ver = int(prev_state.get("version", 1)) + 1
