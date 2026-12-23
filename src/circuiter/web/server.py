@@ -565,13 +565,48 @@ def create_app(
         _save_state(board_id, state)
         return _build_board_payload(board_id, state)
 
+    def _select_root_schematic(extract_dir: Path, sch_files: list[Path], pcb_files: list[Path]) -> Path:
+        """Pick the root `.kicad_sch`, avoiding hierarchical child sheets that sort earlier alphabetically."""
+        referenced_children: set[Path] = set()
+        for sf in sch_files:
+            try:
+                tree = parse_sexpr(sf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(tree, list):
+                continue
+            for sheet_node in find_all(tree, "sheet"):
+                for prop in find_all(sheet_node, "property"):
+                    if len(prop) >= 3 and str(prop[1]) in ("Sheetfile", "Sheet file"):
+                        referenced_children.add((sf.parent / str(prop[2])).resolve())
+
+        candidates = [sf for sf in sch_files if sf.resolve() not in referenced_children] or sch_files
+        project_stems = {(p.parent.resolve(), p.stem) for p in extract_dir.rglob("*.kicad_pro")} | {
+            (p.parent.resolve(), p.stem) for p in pcb_files
+        }
+
+        def _rank(sf: Path) -> tuple[int, int, str]:
+            matches_proj = 0 if (sf.parent.resolve(), sf.stem) in project_stems else 1
+            depth = len(sf.relative_to(extract_dir).parts)
+            return (matches_proj, depth, str(sf))
+
+        return min(candidates, key=_rank)
+
     @app.post("/api/boards/upload-zip")
     async def upload_kicad_zip(file: UploadFile = File(...)) -> dict[str, Any]:
         """Upload a zipped KiCad 8 project (.kicad_sch + optional .kicad_pcb) into Circuiter Studio."""
-        raw = await file.read()
         max_bytes = 25 * 1024 * 1024
-        if not raw or len(raw) > max_bytes:
-            raise HTTPException(status_code=400, detail="ZIP archive is empty or exceeds the 25 MB limit.")
+        buf = bytearray()
+        while True:
+            chunk = await file.read(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise HTTPException(status_code=413, detail="ZIP archive exceeds the 25 MB limit.")
+        if not buf:
+            raise HTTPException(status_code=400, detail="ZIP archive is empty.")
+        raw = bytes(buf)
 
         board_id = uuid.uuid4().hex[:12]
         bdir = _board_dir(board_id)
@@ -580,54 +615,82 @@ def create_app(
 
         total_uncompressed = 0
         try:
-            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-                for info in zf.infolist():
-                    if info.is_dir():
-                        continue
-                    member_path = Path(info.filename)
-                    if member_path.is_absolute() or ".." in member_path.parts:
-                        raise HTTPException(status_code=400, detail=f"Unsafe path in ZIP archive: {info.filename}")
-                    total_uncompressed += info.file_size
-                    if total_uncompressed > max_bytes:
-                        raise HTTPException(status_code=400, detail="Uncompressed ZIP contents exceed 25 MB limit.")
-                    dest = (extract_dir / member_path).resolve()
-                    if extract_dir.resolve() not in dest.parents and dest != extract_dir.resolve():
-                        raise HTTPException(status_code=400, detail=f"Unsafe path in ZIP archive: {info.filename}")
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(zf.read(info))
-        except zipfile.BadZipFile as exc:
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        member_path = Path(info.filename)
+                        if member_path.is_absolute() or ".." in member_path.parts:
+                            raise HTTPException(status_code=400, detail=f"Unsafe path in ZIP archive: {info.filename}")
+                        total_uncompressed += info.file_size
+                        if total_uncompressed > max_bytes:
+                            raise HTTPException(status_code=400, detail="Uncompressed ZIP contents exceed 25 MB limit.")
+                        dest = (extract_dir / member_path).resolve()
+                        if extract_dir.resolve() not in dest.parents and dest != extract_dir.resolve():
+                            raise HTTPException(status_code=400, detail=f"Unsafe path in ZIP archive: {info.filename}")
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(zf.read(info))
+            except zipfile.BadZipFile as exc:
+                raise HTTPException(status_code=400, detail="Uploaded file is not a valid ZIP archive.") from exc
+
+            sch_files = sorted(extract_dir.rglob("*.kicad_sch"))
+            pcb_files = sorted(extract_dir.rglob("*.kicad_pcb"))
+            if not sch_files:
+                raise HTTPException(status_code=400, detail="ZIP archive must contain at least one .kicad_sch file.")
+
+            sch_src = _select_root_schematic(extract_dir, sch_files, pcb_files)
+            sibling_pcbs = [p for p in pcb_files if p.parent.resolve() == sch_src.parent.resolve()]
+            pcb_src = next((p for p in sibling_pcbs if p.stem == sch_src.stem), sibling_pcbs[0] if sibling_pcbs else (pcb_files[0] if pcb_files else None))
+            try:
+                ir = parse_kicad_project(sch_src, pcb_src)
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=f"Failed to parse KiCad project: {exc}") from exc
+
+            # Preserve the entire uploaded project tree (child sheets, .kicad_pro, .kicad_pcb) in board root
+            src_root = sch_src.parent
+            for item in src_root.rglob("*"):
+                rel = item.relative_to(src_root)
+                target = bdir / rel
+                if item.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                elif item.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, target)
+
+            target_sch = bdir / f"{ir.project_name}.kicad_sch"
+            target_pcb = bdir / f"{ir.project_name}.kicad_pcb"
+            target_pro = bdir / f"{ir.project_name}.kicad_pro"
+            if not target_sch.exists():
+                shutil.copy2(sch_src, target_sch)
+            src_pro = src_root / f"{sch_src.stem}.kicad_pro"
+            if src_pro.exists() and not target_pro.exists():
+                shutil.copy2(src_pro, target_pro)
+            if pcb_src is not None and pcb_src.exists() and not target_pcb.exists():
+                shutil.copy2(pcb_src, target_pcb)
+
+            # Only generate missing fallback PCB/project files without clobbering uploaded sheets/settings
+            if not target_pcb.exists() or not target_pro.exists():
+                gen_tmp = bdir / "_gen_fallback"
+                gen_proj = generate_kicad_project(ir, gen_tmp)
+                if not target_pcb.exists():
+                    shutil.copy2(gen_proj.pcb_path, target_pcb)
+                if not target_pro.exists():
+                    shutil.copy2(gen_proj.pro_path, target_pro)
+                shutil.rmtree(gen_tmp, ignore_errors=True)
+            (bdir / f"{ir.project_name}.circuiter.json").write_text(ir.model_dump_json(indent=2), encoding="utf-8")
+
+            has_kicad = _kicad_available()
+            erc_rep = run_erc(target_sch) if has_kicad else None
+            drc_rep = run_drc(target_pcb) if has_kicad and target_pcb.exists() else None
+            ds_rep = run_datasheet_checks(ir)
+            _refresh_fab(ir, target_pcb, bdir, allow_export=bool(pcb_src is not None and has_kicad))
+
+            explanation = explain_circuit_markdown(ir, erc=erc_rep, drc=drc_rep, datasheet_report=ds_rep)
+            (bdir / "EXPLANATION.md").write_text(explanation, encoding="utf-8")
+        except Exception:
             shutil.rmtree(bdir, ignore_errors=True)
-            raise HTTPException(status_code=400, detail="Uploaded file is not a valid ZIP archive.") from exc
-
-        sch_files = sorted(extract_dir.rglob("*.kicad_sch"))
-        pcb_files = sorted(extract_dir.rglob("*.kicad_pcb"))
-        if not sch_files:
-            shutil.rmtree(bdir, ignore_errors=True)
-            raise HTTPException(status_code=400, detail="ZIP archive must contain at least one .kicad_sch file.")
-
-        sch_src = sch_files[0]
-        pcb_src = pcb_files[0] if pcb_files else None
-        try:
-            ir = parse_kicad_project(sch_src, pcb_src)
-        except Exception as exc:
-            shutil.rmtree(bdir, ignore_errors=True)
-            raise HTTPException(status_code=422, detail=f"Failed to parse KiCad project: {exc}") from exc
-
-        # Materialize project in board root, preserving the uploaded .kicad_pcb if supplied
-        proj = generate_kicad_project(ir, bdir)
-        if pcb_src is not None and pcb_src.exists():
-            proj.pcb_path.write_bytes(pcb_src.read_bytes())
-        if sch_src.exists():
-            proj.sch_path.write_bytes(sch_src.read_bytes())
-
-        has_kicad = _kicad_available()
-        erc_rep = run_erc(proj.sch_path) if has_kicad else None
-        drc_rep = run_drc(proj.pcb_path) if has_kicad and proj.pcb_path.exists() else None
-        ds_rep = run_datasheet_checks(ir)
-        _refresh_fab(ir, proj.pcb_path, bdir, allow_export=bool(pcb_src is not None and has_kicad))
-
-        explanation = explain_circuit_markdown(ir, erc=erc_rep, drc=drc_rep, datasheet_report=ds_rep)
-        (bdir / "EXPLANATION.md").write_text(explanation, encoding="utf-8")
+            raise
 
         now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
         fname_label = (file.filename or "project.zip")[:60]
