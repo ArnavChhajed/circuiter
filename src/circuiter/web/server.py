@@ -848,15 +848,22 @@ def create_app(
             target_sch = (bdir / f"{ir.project_name}.kicad_sch").resolve()
             target_pcb = (bdir / f"{ir.project_name}.kicad_pcb").resolve()
             target_pro = (bdir / f"{ir.project_name}.kicad_pro").resolve()
-            if bdir.resolve() not in (target_sch.parent, target_pcb.parent, target_pro.parent):
+            target_dru = (bdir / f"{ir.project_name}.kicad_dru").resolve()
+            if bdir.resolve() not in (target_sch.parent, target_pcb.parent, target_pro.parent, target_dru.parent):
                 raise HTTPException(status_code=400, detail="Invalid sanitized project name.")
-            if not target_sch.exists():
-                shutil.copy2(sch_src, target_sch)
+
+            # Always copy the selected root schematic, PCB, project settings, and custom DRC rules (.kicad_dru)
+            shutil.copy2(sch_src, target_sch)
             src_pro = src_root / f"{sch_src.stem}.kicad_pro"
-            if src_pro.exists() and not target_pro.exists():
+            if src_pro.exists():
                 shutil.copy2(src_pro, target_pro)
-            if pcb_src is not None and pcb_src.exists() and not target_pcb.exists():
+            if pcb_src is not None and pcb_src.exists():
                 shutil.copy2(pcb_src, target_pcb)
+                src_dru = pcb_src.parent / f"{pcb_src.stem}.kicad_dru"
+                if src_dru.exists():
+                    shutil.copy2(src_dru, target_dru)
+            elif (src_root / f"{sch_src.stem}.kicad_dru").exists():
+                shutil.copy2(src_root / f"{sch_src.stem}.kicad_dru", target_dru)
 
             # Only generate missing fallback PCB/project files without clobbering uploaded sheets/settings
             if not target_pcb.exists() or not target_pro.exists():
@@ -869,8 +876,10 @@ def create_app(
                 shutil.rmtree(gen_tmp, ignore_errors=True)
             (bdir / f"{ir.project_name}.circuiter.json").write_text(ir.model_dump_json(indent=2), encoding="utf-8")
 
+            # Run ERC on sch_src inside extract_dir when sibling-folder sheets exist so relative `../` paths resolve
             has_kicad = _kicad_available()
-            erc_rep = run_erc(target_sch) if has_kicad else None
+            erc_sch = sch_src if sch_src.parent.resolve() != extract_dir.resolve() else target_sch
+            erc_rep = run_erc(erc_sch) if has_kicad else None
             drc_rep = run_drc(target_pcb) if has_kicad and target_pcb.exists() else None
             ds_rep = run_datasheet_checks(ir)
             _refresh_fab(ir, target_pcb, bdir, allow_export=bool(pcb_src is not None and has_kicad))
