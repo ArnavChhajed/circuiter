@@ -1,0 +1,263 @@
+"""Compact JSON Circuit Intermediate Representation (CircuitIR).
+
+Why this exists:
+Raw KiCad (.kicad_sch / .kicad_pcb) files contain thousands of lines of low-level
+S-expressions, coordinates, UUIDs, and graphics. LLMs are bad at writing those
+directly. CircuitIR is a clean, strict JSON schema representing the electrical
+intent, verified component metadata, JLCPCB sourcing info, and plain-English
+design explanations. Deterministic Python code turns CircuitIR into valid KiCad
+8 files and parses existing KiCad projects back into CircuitIR.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+MAX_SAFE_VOLTAGE_V = 24.0
+BLOCKED_SAFETY_TAGS = frozenset(
+    {"mains", "ac_mains", "high_voltage", "medical", "automotive_safety", "bare_liion_bms"}
+)
+
+
+class PinElectricalType(str, Enum):
+    """KiCad-compatible pin electrical types for ERC checking."""
+
+    INPUT = "input"
+    OUTPUT = "output"
+    BIDIRECTIONAL = "bidirectional"
+    PASSIVE = "passive"
+    POWER_IN = "power_in"
+    POWER_OUT = "power_out"
+    OPEN_COLLECTOR = "open_collector"
+    NO_CONNECT = "no_connect"
+
+
+class PinSpec(BaseModel):
+    """A single pin on a component, with verification metadata."""
+
+    number: str = Field(..., min_length=1, description="Physical pin/pad number (e.g. '1', 'A1').")
+    name: str = Field(..., min_length=1, description="Electrical pin name (e.g. 'VDD', 'GPIO4').")
+    electrical_type: PinElectricalType = Field(
+        default=PinElectricalType.PASSIVE,
+        description="KiCad electrical type used by ERC.",
+    )
+    verified: bool = Field(
+        default=True,
+        description="Whether this pinout was verified against a datasheet or trusted library.",
+    )
+    datasheet_ref: Optional[str] = Field(
+        default=None,
+        description="Datasheet citation for this pinout (e.g. 'ESP32-C3-WROOM-02 Datasheet v1.4, Table 2').",
+    )
+
+
+class PartSourcing(BaseModel):
+    """JLCPCB/LCSC component sourcing metadata (populated by Day 2 part engine)."""
+
+    lcsc_part: Optional[str] = Field(default=None, description="LCSC part number, e.g. 'C2934560'.")
+    mpn: Optional[str] = Field(default=None, description="Manufacturer part number.")
+    manufacturer: Optional[str] = Field(default=None)
+    jlcpcb_basic: Optional[bool] = Field(
+        default=None,
+        description="True if JLCPCB Basic part (no $3 extended feeder fee).",
+    )
+    stock: Optional[int] = Field(default=None, ge=0)
+    unit_price_usd: Optional[float] = Field(default=None, ge=0.0)
+    datasheet_url: Optional[str] = Field(default=None)
+
+
+class ComponentSpec(BaseModel):
+    """A component instance in the circuit."""
+
+    ref: str = Field(..., min_length=1, description="Reference designator, e.g. 'U1', 'R1', 'C1'.")
+    name: str = Field(..., min_length=1, description="Human/part name, e.g. 'ESP32-C3-WROOM-02'.")
+    value: str = Field(..., min_length=1, description="Display value, e.g. '100nF', '10k', '3.3V LDO'.")
+    category: str = Field(
+        default="misc",
+        description="Functional category: mcu, regulator, sensor, connector, passive, led, button, ic.",
+    )
+    footprint: str = Field(
+        ...,
+        min_length=1,
+        description="Footprint identifier, e.g. 'C_0603', 'R_0603', 'SOT-223-3', 'QFN-16'.",
+    )
+    pins: list[PinSpec] = Field(..., min_length=1)
+    sourcing: PartSourcing = Field(default_factory=PartSourcing)
+    role_simple: str = Field(
+        default="",
+        description="Plain-English explanation of what this part does on the board.",
+    )
+    placement_hint: Optional[str] = Field(
+        default=None,
+        description="Optional placement hint, e.g. 'top_edge_antenna_keepout', 'near:U1', 'bottom_edge'.",
+    )
+    x_mm: Optional[float] = Field(default=None, description="Optional PCB X coordinate in mm.")
+    y_mm: Optional[float] = Field(default=None, description="Optional PCB Y coordinate in mm.")
+    rotation_deg: float = Field(default=0.0, description="PCB rotation in degrees.")
+
+    @model_validator(mode="after")
+    def _validate_unique_pin_numbers(self) -> ComponentSpec:
+        seen_numbers: set[str] = set()
+        for pin in self.pins:
+            if pin.number in seen_numbers:
+                raise ValueError(f"Duplicate pin number '{pin.number}' on component '{self.ref}'.")
+            seen_numbers.add(pin.number)
+        return self
+
+    def get_pin(self, pin_key: str) -> Optional[PinSpec]:
+        """Look up a pin by exact pin number or pin name."""
+        for pin in self.pins:
+            if pin.number == pin_key or pin.name == pin_key:
+                return pin
+        return None
+
+
+class NetEndpoint(BaseModel):
+    """A single pin connection on a net."""
+
+    ref: str = Field(..., min_length=1)
+    pin: str = Field(..., min_length=1, description="Pin number (canonical) or pin name.")
+
+
+class NetSpec(BaseModel):
+    """An electrical net connecting two or more component pins."""
+
+    name: str = Field(..., min_length=1)
+    endpoints: list[NetEndpoint] = Field(default_factory=list)
+    is_power: bool = Field(default=False)
+    voltage_v: Optional[float] = Field(default=None)
+    description_simple: str = Field(
+        default="",
+        description="Plain-English description of what signal or power this net carries.",
+    )
+
+
+class PowerRailSpec(BaseModel):
+    """Structured power rail metadata for safety and engineering checks."""
+
+    net_name: str = Field(..., min_length=1)
+    voltage_v: float = Field(..., ge=0.0)
+    max_current_ma: float = Field(..., gt=0.0)
+    source_ref: str = Field(..., min_length=1, description="Component driving this rail, e.g. 'U1' or 'J1'.")
+    description_simple: str = Field(default="")
+
+    @field_validator("voltage_v")
+    @classmethod
+    def _check_safe_voltage(cls, value: float) -> float:
+        if value > MAX_SAFE_VOLTAGE_V:
+            raise ValueError(
+                f"Rail voltage {value}V exceeds Week-1 low-voltage DC safety limit ({MAX_SAFE_VOLTAGE_V}V)."
+            )
+        return value
+
+
+class BoardSpec(BaseModel):
+    """Physical PCB dimensions and fab constraints."""
+
+    width_mm: float = Field(default=50.0, gt=5.0, le=300.0)
+    height_mm: float = Field(default=40.0, gt=5.0, le=300.0)
+    layers: int = Field(default=2, ge=2, le=4)
+    thickness_mm: float = Field(default=1.6, gt=0.4, le=3.2)
+    min_trace_mm: float = Field(default=0.15, ge=0.09)
+    min_clearance_mm: float = Field(default=0.15, ge=0.09)
+    fab_profile: str = Field(default="JLCPCB_2L_STD")
+
+
+class DesignDecision(BaseModel):
+    """A plain-English explanation of an engineering choice made for the user."""
+
+    topic: str = Field(..., min_length=1, description="Short topic, e.g. '3.3V Regulator'.")
+    choice: str = Field(..., min_length=1, description="What was chosen, e.g. 'AMS1117-3.3 LDO'.")
+    why_simple: str = Field(
+        ...,
+        min_length=1,
+        description="Simple, jargon-free explanation of why this choice was made.",
+    )
+    tradeoffs: str = Field(
+        default="",
+        description="Honest note on trade-offs or limitations.",
+    )
+    datasheet_ref: Optional[str] = Field(
+        default=None,
+        description="Optional datasheet citation backing up this decision.",
+    )
+
+
+class CircuitIR(BaseModel):
+    """Top-level compact JSON representation of a PCB project."""
+
+    schema_version: str = Field(default="1.0")
+    project_name: str = Field(..., min_length=1)
+    summary_simple: str = Field(
+        default="",
+        description="Plain-English summary of what this board does.",
+    )
+    safety_tags: list[str] = Field(default_factory=list)
+    board: BoardSpec = Field(default_factory=BoardSpec)
+    power_rails: list[PowerRailSpec] = Field(default_factory=list)
+    components: list[ComponentSpec] = Field(default_factory=list)
+    nets: list[NetSpec] = Field(default_factory=list)
+    decisions: list[DesignDecision] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_circuit_integrity(self) -> CircuitIR:
+        # 1. Safety tag guardrail
+        bad_tags = sorted(set(self.safety_tags) & BLOCKED_SAFETY_TAGS)
+        if bad_tags:
+            raise ValueError(
+                f"Blocked safety-critical or high-voltage category: {', '.join(bad_tags)}. "
+                "Week-1 scope is limited to low-voltage DC (<=24V), non-mains, non-safety-critical boards."
+            )
+
+        # 2. Unique component refs
+        comp_map: dict[str, ComponentSpec] = {}
+        for comp in self.components:
+            if comp.ref in comp_map:
+                raise ValueError(f"Duplicate component reference '{comp.ref}'.")
+            comp_map[comp.ref] = comp
+
+        # 3. Validate net endpoints exist on declared components
+        seen_nets: set[str] = set()
+        for net in self.nets:
+            if net.name in seen_nets:
+                raise ValueError(f"Duplicate net name '{net.name}'.")
+            seen_nets.add(net.name)
+            if net.voltage_v is not None and net.voltage_v > MAX_SAFE_VOLTAGE_V:
+                raise ValueError(
+                    f"Net '{net.name}' voltage {net.voltage_v}V exceeds {MAX_SAFE_VOLTAGE_V}V safety limit."
+                )
+            for ep in net.endpoints:
+                if ep.ref not in comp_map:
+                    raise ValueError(
+                        f"Net '{net.name}' references unknown component '{ep.ref}'."
+                    )
+                if comp_map[ep.ref].get_pin(ep.pin) is None:
+                    raise ValueError(
+                        f"Net '{net.name}' references unknown pin '{ep.pin}' on component '{ep.ref}'."
+                    )
+
+        # 4. Validate power rail source_ref exists
+        for rail in self.power_rails:
+            if rail.source_ref not in comp_map:
+                raise ValueError(
+                    f"Power rail '{rail.net_name}' references unknown source component '{rail.source_ref}'."
+                )
+
+        return self
+
+    def estimated_bom_cost_usd(self) -> float:
+        """Sum known unit prices across all components."""
+        return round(
+            sum(c.sourcing.unit_price_usd or 0.0 for c in self.components),
+            4,
+        )
+
+    def component_by_ref(self, ref: str) -> Optional[ComponentSpec]:
+        for comp in self.components:
+            if comp.ref == ref:
+                return comp
+        return None
