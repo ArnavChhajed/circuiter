@@ -489,10 +489,16 @@ def generate_kicad_project(ir: CircuitIR, out_dir: str | Path) -> GeneratedProje
         if path.parent != target:
             raise ValueError(f"Generated file path {path} escapes output directory {target}.")
 
-    pro_path.write_text(_generate_project_file(ir), encoding="utf-8")
-    sch_path.write_text(_generate_schematic(ir), encoding="utf-8")
-    pcb_path.write_text(_generate_pcb(ir), encoding="utf-8")
-    ir_path.write_text(ir.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    placed_ir = ir
+    if any(c.x_mm is None or c.y_mm is None for c in ir.components):
+        from circuiter.pcb.placement import auto_place_board
+
+        placed_ir = auto_place_board(ir)
+
+    pro_path.write_text(_generate_project_file(placed_ir), encoding="utf-8")
+    sch_path.write_text(_generate_schematic(placed_ir), encoding="utf-8")
+    pcb_path.write_text(_generate_pcb(placed_ir), encoding="utf-8")
+    ir_path.write_text(placed_ir.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
     return GeneratedProject(
         out_dir=target,

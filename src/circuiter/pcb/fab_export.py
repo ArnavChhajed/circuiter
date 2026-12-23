@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from circuiter.ir.schema import CircuitIR
 from circuiter.kicad.cli import export_gerbers
 from circuiter.kicad.generator import _safe_project_stem
+from circuiter.kicad.sexpr import find_child, find_children, parse_sexpr
 from circuiter.pcb.placement import BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
 
 
@@ -121,6 +122,38 @@ def _export_excellon_drill(pcb_path: Path, out_dir: Path) -> list[Path]:
     return sorted(out_dir.glob("*.drl"))
 
 
+def _sync_placements_from_pcb(ir: CircuitIR, pcb_path: Path) -> CircuitIR:
+    """Populate missing (or PCB-authoritative) component coordinates from `.kicad_pcb`."""
+    tree = parse_sexpr(pcb_path.read_text(encoding="utf-8"))
+    if not isinstance(tree, list):
+        return ir
+
+    pcb_coords: dict[str, tuple[float, float, float]] = {}
+    for fp in find_children(tree, "footprint"):
+        ref = ""
+        for prop in find_children(fp, "property"):
+            if len(prop) >= 3 and str(prop[1]) == "Reference":
+                ref = str(prop[2])
+                break
+        fp_at = find_child(fp, "at")
+        if ref and fp_at and len(fp_at) >= 3:
+            fx, fy = float(fp_at[1]), float(fp_at[2])
+            frot = float(fp_at[3]) if len(fp_at) >= 4 else 0.0
+            pcb_coords[ref] = (fx, fy, frot)
+
+    if not pcb_coords:
+        return ir
+
+    synced = ir.model_copy(deep=True)
+    for comp in synced.components:
+        if comp.ref in pcb_coords:
+            fx, fy, frot = pcb_coords[comp.ref]
+            comp.x_mm = fx
+            comp.y_mm = fy
+            comp.rotation_deg = frot
+    return synced
+
+
 def export_jlcpcb_fab_package(
     ir: CircuitIR,
     pcb_path: str | Path,
@@ -158,8 +191,9 @@ def export_jlcpcb_fab_package(
         for f in sorted(set(gerber_files) | set(drill_files)):
             zf.write(f, arcname=f.name)
 
-    bom_path = export_jlcpcb_bom(ir, root / "bom_jlcpcb.csv")
-    cpl_path = export_jlcpcb_cpl(ir, root / "cpl_jlcpcb.csv")
+    synced_ir = _sync_placements_from_pcb(ir, pcb)
+    bom_path = export_jlcpcb_bom(synced_ir, root / "bom_jlcpcb.csv")
+    cpl_path = export_jlcpcb_cpl(synced_ir, root / "cpl_jlcpcb.csv")
 
     with bom_path.open("r", encoding="utf-8") as fh:
         bom_lines = max(sum(1 for _ in fh) - 1, 0)
