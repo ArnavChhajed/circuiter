@@ -1052,6 +1052,12 @@ function bindEvents() {
       box.innerHTML = `<div class="muted">${escapeHtml(err.message)}</div>`;
     }
   });
+  // Pre-fill prompt input when launched from a landing-page demo card (/studio?prompt=...)
+  const urlPrompt = new URLSearchParams(window.location.search).get("prompt");
+  if (urlPrompt && $("prompt-input")) {
+    $("prompt-input").value = urlPrompt;
+    $("prompt-input").focus();
+  }
 }
 
 init();

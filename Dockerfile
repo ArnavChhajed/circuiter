@@ -48,6 +48,6 @@ EXPOSE 8000
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8000/api/health || exit 1
+    CMD sh -c 'curl -fsS "http://127.0.0.1:${PORT:-${CIRCUITER_PORT}}/api/health" || exit 1'
 
-CMD ["sh", "-c", "exec circuiter serve --host \"${CIRCUITER_HOST}\" --port \"${CIRCUITER_PORT}\" --workspace \"${CIRCUITER_WORKSPACE}\""]
+CMD ["sh", "-c", "exec circuiter serve --host \"${CIRCUITER_HOST}\" --port \"${PORT:-${CIRCUITER_PORT}}\" --workspace \"${CIRCUITER_WORKSPACE}\""]

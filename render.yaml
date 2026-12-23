@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: circuiter-studio
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: circuiter-data
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: CIRCUITER_HOST
+        value: 0.0.0.0
+      - key: CIRCUITER_PORT
+        value: 8000
+      - key: CIRCUITER_WORKSPACE
+        value: /data/workspace
+      - key: CIRCUITER_REQUIRE_AUTH
+        value: "1"
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
