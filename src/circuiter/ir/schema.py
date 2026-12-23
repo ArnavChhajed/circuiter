@@ -108,9 +108,12 @@ class ComponentSpec(BaseModel):
         return self
 
     def get_pin(self, pin_key: str) -> Optional[PinSpec]:
-        """Look up a pin by exact pin number or pin name."""
+        """Look up a pin by exact pin number first, then fall back to pin name."""
         for pin in self.pins:
-            if pin.number == pin_key or pin.name == pin_key:
+            if pin.number == pin_key:
+                return pin
+        for pin in self.pins:
+            if pin.name == pin_key:
                 return pin
         return None
 

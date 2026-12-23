@@ -130,6 +130,19 @@ def test_ir_canonicalizes_named_pins_and_rejects_multi_net_conflict() -> None:
     # Named pin "VDD" is canonicalized to physical pin number "8"
     assert ir.nets[0].endpoints[0].pin == "8"
 
+    # Physical pin number must take precedence over an earlier pin whose name matches that number
+    ambig = ComponentSpec(
+        ref="U2",
+        name="Ambig",
+        value="Test",
+        footprint="SOIC-8",
+        pins=[
+            PinSpec(number="1", name="2"),
+            PinSpec(number="2", name="OUT"),
+        ],
+    )
+    assert ambig.get_pin("2") is not None and ambig.get_pin("2").number == "2"
+
     # Two nets claiming the same pin must fail validation
     with pytest.raises(ValueError, match="already connected to net '3V3'"):
         CircuitIR(
