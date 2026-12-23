@@ -158,7 +158,7 @@ def build_esp32_c3_sensor_board() -> CircuitIR:
         placement_hint="top_edge_antenna_keepout",
     )
 
-    # 4. BME280 Temperature / Humidity / Pressure Sensor
+    # 4. BME280 Temperature / Humidity / Pressure Sensor (exact LGA-8 pinout, Bosch Datasheet Table 28)
     b.add_component(
         ref="U3",
         name="BME280",
@@ -166,13 +166,17 @@ def build_esp32_c3_sensor_board() -> CircuitIR:
         footprint="LGA-8",
         category="sensor",
         pins=[
-            PinSpec(number="1", name="VDD", electrical_type=PinElectricalType.POWER_IN),
-            PinSpec(number="2", name="GND", electrical_type=PinElectricalType.POWER_IN),
-            PinSpec(number="3", name="SDA", electrical_type=PinElectricalType.BIDIRECTIONAL),
-            PinSpec(number="4", name="SCL", electrical_type=PinElectricalType.INPUT),
+            PinSpec(number="1", name="GND_1", electrical_type=PinElectricalType.POWER_IN, datasheet_ref="Bosch BME280 Datasheet, Table 28"),
+            PinSpec(number="2", name="CSB", electrical_type=PinElectricalType.INPUT, datasheet_ref="Bosch BME280 Datasheet, Table 28"),
+            PinSpec(number="3", name="SDI", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="Bosch BME280 Datasheet, Table 28"),
+            PinSpec(number="4", name="SCK", electrical_type=PinElectricalType.INPUT, datasheet_ref="Bosch BME280 Datasheet, Table 28"),
+            PinSpec(number="5", name="SDO", electrical_type=PinElectricalType.INPUT, datasheet_ref="Bosch BME280 Datasheet, Table 28"),
+            PinSpec(number="6", name="VDDIO", electrical_type=PinElectricalType.POWER_IN, datasheet_ref="Bosch BME280 Datasheet, Table 28"),
+            PinSpec(number="7", name="GND_2", electrical_type=PinElectricalType.POWER_IN, datasheet_ref="Bosch BME280 Datasheet, Table 28"),
+            PinSpec(number="8", name="VDD", electrical_type=PinElectricalType.POWER_IN, datasheet_ref="Bosch BME280 Datasheet, Table 28"),
         ],
         sourcing=PartSourcing(lcsc_part="C92489", jlcpcb_basic=False, unit_price_usd=2.10),
-        role_simple="Measures temperature, humidity, and barometric pressure over a 2-wire I2C bus.",
+        role_simple="Measures temperature, humidity, and barometric pressure over a 2-wire I2C bus (address 0x76).",
         placement_hint="away_from_regulator_heat",
     )
 
@@ -191,14 +195,22 @@ def build_esp32_c3_sensor_board() -> CircuitIR:
         max_current_ma=500.0,
         source_ref="U1",
         description_simple="Regulated 3.3V logic rail powering the ESP32-C3 and BME280.",
-        endpoints=[("U1", "VOUT"), ("U2", "3V3"), ("U3", "VDD")],
+        endpoints=[
+            ("U1", "VOUT"),
+            ("U2", "3V3"),
+            ("U3", "VDD"),
+            ("U3", "VDDIO"),
+            ("U3", "CSB"),  # Tied high to select I2C mode on BME280
+        ],
     )
     b.connect(
         "GND",
         ("J1", "GND"),
         ("U1", "GND"),
         ("U2", "GND"),
-        ("U3", "GND"),
+        ("U3", "GND_1"),
+        ("U3", "GND_2"),
+        ("U3", "SDO"),  # Tied low to select I2C address 0x76
         is_power=True,
         voltage_v=0.0,
         description_simple="Common ground reference shared by all parts.",
@@ -227,8 +239,8 @@ def build_esp32_c3_sensor_board() -> CircuitIR:
 
     # 8. I2C bus + 4.7k pull-up resistors
     for ref, net_name, mcu_pin, sensor_pin in (
-        ("R4", "I2C_SDA", "GPIO8_SDA", "SDA"),
-        ("R5", "I2C_SCL", "GPIO9_SCL", "SCL"),
+        ("R4", "I2C_SDA", "GPIO8_SDA", "SDI"),
+        ("R5", "I2C_SCL", "GPIO9_SCL", "SCK"),
     ):
         b.add_component(
             ref=ref,
