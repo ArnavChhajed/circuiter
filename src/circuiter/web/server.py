@@ -342,7 +342,7 @@ def create_app(
             fab_dir.mkdir(parents=True, exist_ok=True)
             export_jlcpcb_bom(ir, fab_dir / "bom_jlcpcb.csv")
             synced_ir = _sync_placements_from_pcb(ir, pcb_path) if pcb_path.exists() else ir
-            export_jlcpcb_cpl(synced_ir, fab_dir / "cpl_jlcpcb.csv")
+            export_jlcpcb_cpl(synced_ir, fab_dir / "cpl_jlcpcb.csv", pcb_path=pcb_path if pcb_path.exists() else None)
             return None
         return export_jlcpcb_fab_package(ir, pcb_path, fab_dir)
 
