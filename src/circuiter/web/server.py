@@ -484,7 +484,8 @@ def create_app(
                     "mode": "design",
                     "text": (
                         f"Designed `{res.ir.project_name}` ({len(res.ir.components)} parts, "
-                        f"{len(res.ir.nets)} nets) with 0 ERC errors"
+                        f"{len(res.ir.nets)} nets)"
+                        + (" with 0 ERC errors" if res.erc is not None else " (KiCad ERC skipped — install KiCad 8+ to verify)")
                         + (f" and {route_stats['segments_added']} routed copper traces." if route_stats else ".")
                     ),
                     "timestamp": now,

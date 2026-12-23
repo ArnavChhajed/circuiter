@@ -93,9 +93,9 @@ def export_jlcpcb_cpl(
 
 def _export_excellon_drill(pcb_path: Path, out_dir: Path) -> list[Path]:
     """Run `kicad-cli pcb export drill` to produce Excellon drill files (.drl)."""
-    binary = shutil.which("kicad-cli")
-    if not binary:
-        raise RuntimeError("kicad-cli not found on PATH; cannot export Excellon drill files.")
+    from circuiter.kicad.cli import _require_kicad_cli
+
+    binary = _require_kicad_cli()
     out_dir.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [
