@@ -304,8 +304,12 @@ def run_datasheet_checks(ir: CircuitIR) -> DatasheetCheckReport:
     # 4. I2C_PULLUPS — SDA / SCL nets require pull-up resistors to a positive rail
     i2c_nets: set[str] = set()
     for net in ir.nets:
-        nu = net.name.upper()
-        if "SDA" in nu or "SCL" in nu:
+        tokens = set(re.split(r"[^A-Z0-9]+", net.name.upper()))
+        if (
+            "SDA" in tokens
+            or "SCL" in tokens
+            or ("I2C" in tokens and bool(tokens & {"CLK", "DATA", "SDA", "SCL"}))
+        ):
             i2c_nets.add(net.name)
     for net_name in sorted(i2c_nets):
         has_pullup = False
