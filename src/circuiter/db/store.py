@@ -63,7 +63,7 @@ _SCHEMA_SQL = [
         google_sub TEXT,
         avatar_url TEXT,
         is_admin INTEGER NOT NULL DEFAULT 0,
-        self_improve_opt_in INTEGER NOT NULL DEFAULT 1,
+        self_improve_opt_in INTEGER NOT NULL DEFAULT 0,
         last_login_at TEXT,
         created_at TEXT NOT NULL
     )
@@ -191,7 +191,7 @@ _USER_MIGRATION_COLUMNS = [
     ("google_sub", "TEXT"),
     ("avatar_url", "TEXT"),
     ("is_admin", "INTEGER NOT NULL DEFAULT 0"),
-    ("self_improve_opt_in", "INTEGER NOT NULL DEFAULT 1"),
+    ("self_improve_opt_in", "INTEGER NOT NULL DEFAULT 0"),
     ("last_login_at", "TEXT"),
 ]
 
@@ -308,15 +308,16 @@ class DatabaseStore:
     @staticmethod
     def _public_user(row: dict[str, Any]) -> dict[str, Any]:
         email = str(row.get("email") or "")
+        auth_provider = str(row.get("auth_provider") or "password")
         return {
             "id": row["id"],
             "email": email,
             "display_name": row.get("display_name") or "",
             "created_at": row.get("created_at") or "",
-            "auth_provider": row.get("auth_provider") or "password",
+            "auth_provider": auth_provider,
             "avatar_url": row.get("avatar_url"),
-            "is_admin": bool(row.get("is_admin")) or _is_admin_email(email),
-            "self_improve_opt_in": bool(row.get("self_improve_opt_in", 1)),
+            "is_admin": auth_provider == "google" and _is_admin_email(email),
+            "self_improve_opt_in": bool(row.get("self_improve_opt_in", 0)),
             "last_login_at": row.get("last_login_at"),
         }
 
@@ -332,10 +333,11 @@ class DatabaseStore:
         user_id = f"usr_{uuid.uuid4().hex[:12]}"
         name = (display_name or norm_email.split("@", 1)[0]).strip()[:80] or "User"
         now = _utc_now()
+        # Public password signups have unverified emails and never receive owner/admin privileges.
         self._execute(
-            "INSERT INTO users (id, email, password_hash, display_name, auth_provider, is_admin, last_login_at, created_at) "
-            "VALUES (?, ?, ?, ?, 'password', ?, ?, ?)",
-            (user_id, norm_email, hash_password(password), name, int(_is_admin_email(norm_email)), now, now),
+            "INSERT INTO users (id, email, password_hash, display_name, auth_provider, is_admin, self_improve_opt_in, last_login_at, created_at) "
+            "VALUES (?, ?, ?, ?, 'password', 0, 0, ?, ?)",
+            (user_id, norm_email, hash_password(password), name, now, now),
         )
         return self.get_user(user_id) or {"id": user_id, "email": norm_email, "display_name": name, "created_at": now}
 
@@ -353,22 +355,52 @@ class DatabaseStore:
             raise ValueError("Google account is missing a verified email address.")
         now = _utc_now()
         name = (display_name or norm_email.split("@", 1)[0]).strip()[:80] or "User"
-        row = self._execute("SELECT id FROM users WHERE google_sub = ?", (google_sub,), fetch="one")
+        row = self._execute(
+            "SELECT id, google_sub, auth_provider FROM users WHERE google_sub = ?",
+            (google_sub,),
+            fetch="one",
+        )
+        matched_by_email_only = False
         if row is None:
-            row = self._execute("SELECT id FROM users WHERE email = ?", (norm_email,), fetch="one")
-        if row is not None:
-            self._execute(
-                "UPDATE users SET google_sub = ?, auth_provider = 'google', avatar_url = ?, display_name = ?, "
-                "last_login_at = ? WHERE id = ?",
-                (google_sub, avatar_url, name, now, row["id"]),
+            row = self._execute(
+                "SELECT id, google_sub, auth_provider FROM users WHERE email = ?",
+                (norm_email,),
+                fetch="one",
             )
+            if row is not None:
+                matched_by_email_only = True
+        if row is not None:
             user_id = row["id"]
+            if matched_by_email_only and row.get("auth_provider") != "google":
+                # Replace any unverified password credential and revoke prior sessions/API keys
+                # so an earlier unverified registrant cannot retain access to the Google account.
+                self._execute(
+                    "UPDATE users SET google_sub = ?, auth_provider = 'google', password_hash = ?, "
+                    "avatar_url = ?, display_name = ?, is_admin = ?, last_login_at = ? WHERE id = ?",
+                    (
+                        google_sub,
+                        hash_password(secrets.token_urlsafe(32)),
+                        avatar_url,
+                        name,
+                        int(_is_admin_email(norm_email)),
+                        now,
+                        user_id,
+                    ),
+                )
+                self._execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                self._execute("DELETE FROM api_keys WHERE user_id = ?", (user_id,))
+            else:
+                self._execute(
+                    "UPDATE users SET google_sub = ?, auth_provider = 'google', avatar_url = ?, display_name = ?, "
+                    "is_admin = ?, last_login_at = ? WHERE id = ?",
+                    (google_sub, avatar_url, name, int(_is_admin_email(norm_email)), now, user_id),
+                )
         else:
             user_id = f"usr_{uuid.uuid4().hex[:12]}"
             # Google users never log in with a password; store an unusable random hash.
             self._execute(
                 "INSERT INTO users (id, email, password_hash, display_name, auth_provider, google_sub, avatar_url, "
-                "is_admin, last_login_at, created_at) VALUES (?, ?, ?, ?, 'google', ?, ?, ?, ?, ?)",
+                "is_admin, self_improve_opt_in, last_login_at, created_at) VALUES (?, ?, ?, ?, 'google', ?, ?, ?, 0, ?, ?)",
                 (
                     user_id,
                     norm_email,
