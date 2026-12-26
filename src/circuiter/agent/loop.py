@@ -15,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from circuiter.agent.board_rag import build_board_rag_context
 from circuiter.agent.explainer import explain_circuit_markdown
-from circuiter.agent.memory import apply_memory_defaults_to_prompt
 from circuiter.agent.providers import LLMMessage, LLMProvider, create_provider
 from circuiter.agent.sandbox import SandboxError, execute_builder_code, extract_python_code
 from circuiter.builder.blocks import ALL_BLOCKS
@@ -167,11 +166,11 @@ class CircuitAgent:
             mem_prefix = f"{user_memory_context}\n\n" if user_memory_context else ""
             user_prompt = f"{mem_prefix}Design a new PCB:\n\n{prompt}"
         else:
-            effective_prompt = (
-                apply_memory_defaults_to_prompt(prompt, user_memory_context)
-                if user_memory_context and getattr(self.provider, "provider_name", "") == "demo"
-                else prompt
-            )
+            effective_prompt = prompt
+            if user_memory_context and getattr(self.provider, "provider_name", "") == "demo":
+                from circuiter.agent.memory import apply_memory_defaults_to_prompt
+
+                effective_prompt = apply_memory_defaults_to_prompt(prompt, user_memory_context)
             rag_ctx = build_rag_context(effective_prompt, top_k=5)
             board_rag_ctx = build_board_rag_context(
                 effective_prompt,

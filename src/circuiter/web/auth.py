@@ -146,7 +146,7 @@ def resolve_request_user(
         "created_at": "",
         "auth_provider": "local",
         "avatar_url": None,
-        "is_admin": True,
-        "self_improve_opt_in": True,
+        "is_admin": False,
+        "self_improve_opt_in": False,
         "authenticated": False,
     }
