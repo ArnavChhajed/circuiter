@@ -145,9 +145,17 @@ def _render_pwr_flag_lib_symbol() -> str:
 
 
 def _find_undriven_power_nets(ir: CircuitIR) -> list[str]:
-    """Return power nets that have power_in pins but no power_out pin (e.g. USB-C VBUS, barrel jack, Qwiic)."""
+    """Return externally fed power nets that have power_in pins but no power_out pin.
+
+    Only emits PWR_FLAG when the net is connected to an external connector/header/power-input
+    component (e.g. USB-C VBUS, barrel jack, Qwiic/pin header) so disconnected internal rails
+    whose regulator connection is missing still fail KiCad ERC.
+    """
     pin_etypes: dict[tuple[str, str], PinElectricalType] = {}
+    external_feed_refs: set[str] = set()
     for comp in ir.components:
+        if comp.category in ("connector", "power_input") or comp.ref.upper().startswith(("J", "USB", "CN", "P")):
+            external_feed_refs.add(comp.ref)
         for pin in comp.pins:
             pin_etypes[(comp.ref, pin.number)] = pin.electrical_type
 
@@ -157,13 +165,16 @@ def _find_undriven_power_nets(ir: CircuitIR) -> list[str]:
             continue
         has_power_in = False
         has_power_out = False
+        has_external_feed = False
         for ep in net.endpoints:
             etype = pin_etypes.get((ep.ref, ep.pin))
             if etype == PinElectricalType.POWER_IN:
                 has_power_in = True
             elif etype == PinElectricalType.POWER_OUT:
                 has_power_out = True
-        if has_power_in and not has_power_out:
+            if ep.ref in external_feed_refs:
+                has_external_feed = True
+        if has_power_in and not has_power_out and has_external_feed:
             undriven.append(net.name)
     return undriven
 
