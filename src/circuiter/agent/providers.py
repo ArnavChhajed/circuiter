@@ -649,6 +649,11 @@ class LocalLoRAProvider:
                 "Install them in your environment to run local fine-tuned models."
             ) from exc
 
+        if self.adapter_path and not Path(self.adapter_path).exists():
+            raise FileNotFoundError(
+                f"Configured LoRA adapter path does not exist: {self.adapter_path}"
+            )
+
         has_cuda = torch.cuda.is_available()
         tok_src = self.adapter_path if (self.adapter_path and Path(self.adapter_path).is_dir()) else self.base_model
         self._tokenizer = AutoTokenizer.from_pretrained(tok_src, trust_remote_code=False)
@@ -672,7 +677,7 @@ class LocalLoRAProvider:
             load_kwargs["device_map"] = "auto"
 
         base = AutoModelForCausalLM.from_pretrained(self.base_model, **load_kwargs)
-        if self.adapter_path and Path(self.adapter_path).exists():
+        if self.adapter_path:
             from peft import PeftModel
 
             base = PeftModel.from_pretrained(base, self.adapter_path)
