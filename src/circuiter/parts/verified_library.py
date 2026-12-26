@@ -455,7 +455,7 @@ VERIFIED_PARTS: dict[str, VerifiedPartTemplate] = {
             PinSpec(number="1", name="GND", electrical_type=PinElectricalType.POWER_IN, datasheet_ref="WCH CH340C Datasheet"),
             PinSpec(number="2", name="TXD", electrical_type=PinElectricalType.OUTPUT, datasheet_ref="WCH CH340C Datasheet"),
             PinSpec(number="3", name="RXD", electrical_type=PinElectricalType.INPUT, datasheet_ref="WCH CH340C Datasheet"),
-            PinSpec(number="4", name="V3", electrical_type=PinElectricalType.POWER_IN, datasheet_ref="WCH CH340C Datasheet"),
+            PinSpec(number="4", name="V3", electrical_type=PinElectricalType.PASSIVE, datasheet_ref="WCH CH340C Datasheet"),
             PinSpec(number="5", name="UD_P", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="WCH CH340C Datasheet"),
             PinSpec(number="6", name="UD_N", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="WCH CH340C Datasheet"),
             PinSpec(number="13", name="DTR", electrical_type=PinElectricalType.OUTPUT, datasheet_ref="WCH CH340C Datasheet"),

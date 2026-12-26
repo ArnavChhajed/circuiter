@@ -148,16 +148,45 @@ def _find_undriven_power_nets(ir: CircuitIR) -> list[str]:
     """Return externally fed power nets that have power_in pins but no power_out pin.
 
     Only emits PWR_FLAG when the net is connected to an external connector/header/power-input
-    component (e.g. USB-C VBUS, barrel jack, Qwiic/pin header) so disconnected internal rails
-    whose regulator connection is missing still fail KiCad ERC.
+    component (directly, or through 2-pin series protection/filtering elements like a polyfuse
+    or Schottky diode) so disconnected internal rails whose regulator connection is missing
+    still fail KiCad ERC.
     """
     pin_etypes: dict[tuple[str, str], PinElectricalType] = {}
     external_feed_refs: set[str] = set()
+    series_pass_refs: set[str] = set()
     for comp in ir.components:
         if comp.category in ("connector", "power_input") or comp.ref.upper().startswith(("J", "USB", "CN", "P")):
             external_feed_refs.add(comp.ref)
+        elif comp.category in ("protection", "diode", "inductor") or (
+            len(comp.pins) == 2 and comp.ref.upper().startswith(("F", "D", "L"))
+        ):
+            series_pass_refs.add(comp.ref)
         for pin in comp.pins:
             pin_etypes[(comp.ref, pin.number)] = pin.electrical_type
+
+    # BFS from external connectors & power_out pins across 2-pin series elements (fuses, diodes, inductors)
+    all_net_refs: dict[str, set[str]] = {n.name: {ep.ref for ep in n.endpoints} for n in ir.nets}
+    fed_nets: set[str] = set()
+    for n in ir.nets:
+        if all_net_refs[n.name] & external_feed_refs:
+            fed_nets.add(n.name)
+        elif any(pin_etypes.get((ep.ref, ep.pin)) == PinElectricalType.POWER_OUT for ep in n.endpoints):
+            fed_nets.add(n.name)
+    changed = True
+    while changed:
+        changed = False
+        for n in ir.nets:
+            if n.name in fed_nets or n.name == "GND":
+                continue
+            shared_series = all_net_refs[n.name] & series_pass_refs
+            if not shared_series:
+                continue
+            for fed_name in list(fed_nets):
+                if fed_name != "GND" and (all_net_refs[fed_name] & shared_series):
+                    fed_nets.add(n.name)
+                    changed = True
+                    break
 
     undriven: list[str] = []
     for net in ir.nets:
@@ -165,16 +194,13 @@ def _find_undriven_power_nets(ir: CircuitIR) -> list[str]:
             continue
         has_power_in = False
         has_power_out = False
-        has_external_feed = False
         for ep in net.endpoints:
             etype = pin_etypes.get((ep.ref, ep.pin))
             if etype == PinElectricalType.POWER_IN:
                 has_power_in = True
             elif etype == PinElectricalType.POWER_OUT:
                 has_power_out = True
-            if ep.ref in external_feed_refs:
-                has_external_feed = True
-        if has_power_in and not has_power_out and has_external_feed:
+        if has_power_in and not has_power_out and net.name in fed_nets:
             undriven.append(net.name)
     return undriven
 
