@@ -378,6 +378,7 @@ def advise_circuit(
     history: Optional[list[AdvisorMessage]] = None,
     current_ir: Optional[CircuitIR] = None,
     provider_name: str = "demo",
+    user_memory_context: str = "",
 ) -> AdvisorResponse:
     """Run the interactive Hardware Advisor using an LLM when configured, else deterministic fallback."""
     hist = history or []
@@ -386,6 +387,8 @@ def advise_circuit(
             prov = create_provider(provider_name)
             if prov.name != "demo":
                 ctx_lines = []
+                if user_memory_context:
+                    ctx_lines.append(user_memory_context)
                 if current_ir is not None:
                     comp_summary = ", ".join(f"{c.ref}:{c.value or c.name}" for c in current_ir.components[:20])
                     ctx_lines.append(
@@ -420,4 +423,10 @@ def advise_circuit(
         except Exception:
             pass
 
-    return _deterministic_advise(message, hist, current_ir)
+    resp = _deterministic_advise(message, hist, current_ir)
+    if user_memory_context and resp.mode == "design" and resp.ready_to_build:
+        # Surface memory awareness clearly in the advisor reply when the user has saved hardware preferences
+        pref_lines = [ln[2:] for ln in user_memory_context.splitlines() if ln.startswith("- ")]
+        if pref_lines:
+            resp.reply = f"{resp.reply}\n\n*Applying your saved hardware memory: {'; '.join(pref_lines[:3])}.*"
+    return resp

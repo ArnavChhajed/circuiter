@@ -51,6 +51,8 @@
         <a class="btn btn-sm btn-ghost disabled" id="dl-pcb" href="#" download>.kicad_pcb</a>
         <a class="btn btn-sm btn-ghost disabled" id="dl-sch" href="#" download>.kicad_sch</a>
       </div>
+      <button class="btn btn-sm btn-ghost" id="btn-memory" title="View &amp; edit your personal hardware memory">Memory <span class="badge-count" id="memory-count">0</span></button>
+      <button class="btn btn-sm btn-ghost hidden" id="btn-analytics" title="Owner Analytics &amp; Self-Improvement Dashboard">Analytics</button>
       <button class="btn btn-sm btn-outline" id="btn-account" title="Sign in, register, or manage API keys">Account</button>
     </div>
   </header>
@@ -74,6 +76,14 @@
           <option value="openai">OpenAI</option>
           <option value="gemini">Gemini</option>
         </select>
+      </div>
+
+      <div class="chat-history-bar" id="chat-history-bar">
+        <select id="chat-select" class="select-xs chat-select" title="Switch saved chat">
+          <option value="">Saved Chats...</option>
+        </select>
+        <button class="btn btn-xs btn-ghost" id="btn-new-chat" title="Start a new saved chat">+ New</button>
+        <button class="btn btn-xs btn-ghost" id="btn-delete-chat" title="Delete current chat" disabled>&times;</button>
       </div>
 
       <div class="chat-feed" id="chat-feed">
@@ -284,14 +294,25 @@
     </section>
   </main>
 
-  <!-- Account & API Keys Modal -->
+  <!-- Account, Google Sign-In Gate & API Keys Modal -->
   <div class="modal-backdrop hidden" id="account-modal">
     <div class="modal-card">
       <div class="modal-header">
-        <strong>Account &amp; Hosted API Keys</strong>
+        <strong id="account-modal-title">Sign In to Circuiter Studio</strong>
         <button class="btn btn-xs btn-ghost" id="btn-close-account">&times;</button>
       </div>
       <div id="account-auth-forms">
+        <p class="muted auth-gate-note hidden" id="auth-gate-note">Sign in with Google or email to design boards, save your chats, and personalize your hardware memory.</p>
+        <a href="/api/auth/google/start" class="btn btn-google hidden" id="btn-google-signin">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.4H12v4.5h6.5c-.3 1.5-1.1 2.7-2.4 3.6v3h3.8c2.2-2.1 3.6-5.1 3.6-8.7z"/>
+            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.8-3c-1.1.7-2.5 1.2-4.2 1.2-3.2 0-5.9-2.2-6.9-5.1H1.2v3.1C3.2 21.2 7.3 24 12 24z"/>
+            <path fill="#FBBC05" d="M5.1 14.1c-.3-.7-.4-1.4-.4-2.1s.1-1.4.4-2.1V6.8H1.2C.4 8.4 0 10.1 0 12s.4 3.6 1.2 5.2l3.9-3.1z"/>
+            <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.2 2.8 1.2 6.8l3.9 3.1c1-2.9 3.7-5.1 6.9-5.1z"/>
+          </svg>
+          Continue with Google
+        </a>
+        <div class="auth-divider hidden" id="google-auth-divider"><span>or use email</span></div>
         <div class="modal-tabs">
           <button class="tab-btn active" id="tab-auth-login">Sign In</button>
           <button class="tab-btn" id="tab-auth-register">Create Account</button>
@@ -312,6 +333,12 @@
           </div>
           <button class="btn btn-xs btn-ghost" id="btn-logout">Sign Out</button>
         </div>
+        <div class="pref-row">
+          <label class="toggle" title="Allow your KiCad-verified (0 ERC / 0 DRC) boards to improve Circuiter's model &amp; RAG">
+            <input type="checkbox" id="opt-self-improve" checked />
+            Self-improve model from my verified builds
+          </label>
+        </div>
         <div class="api-keys-section">
           <h4>API Keys (for hosted <code>/mcp</code> &amp; API clients)</h4>
           <form id="apikey-form" class="search-row">
@@ -321,6 +348,55 @@
           <div id="apikey-created" class="apikey-banner hidden"></div>
           <div id="apikey-list" class="search-results"></div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Per-User Hardware Memory Modal -->
+  <div class="modal-backdrop hidden" id="memory-modal">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <strong>Your Hardware Memory &amp; Preferences</strong>
+        <button class="btn btn-xs btn-ghost" id="btn-close-memory">&times;</button>
+      </div>
+      <p class="muted" style="margin:0 0 10px;font-size:12px;">
+        Circuiter automatically remembers your preferred MCUs, power rails, sensors, mounting holes, and JLCPCB part choices across chats — and applies them as defaults unless you specify otherwise.
+      </p>
+      <form id="memory-form" class="memory-add-row">
+        <select id="mem-category" class="select-xs">
+          <option value="mcu">MCU</option>
+          <option value="power">Power</option>
+          <option value="sensors">Sensors</option>
+          <option value="stackup">Stackup</option>
+          <option value="mechanical">Mechanical</option>
+          <option value="sourcing">Sourcing</option>
+          <option value="preference">General</option>
+        </select>
+        <input type="text" id="mem-key" required placeholder="Key (e.g. preferred_mcu)" />
+        <input type="text" id="mem-value" required placeholder="Preference (e.g. ESP32-S3 with USB-C)" />
+        <button type="submit" class="btn btn-sm btn-primary">Save</button>
+      </form>
+      <div id="memory-list" class="memory-list"></div>
+      <div class="modal-footer-row">
+        <span class="muted" id="memory-status"></span>
+        <button class="btn btn-xs btn-ghost" id="btn-clear-memory">Clear All Memory</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Owner Analytics & Self-Improvement Modal -->
+  <div class="modal-backdrop hidden" id="analytics-modal">
+    <div class="modal-card modal-card-xl">
+      <div class="modal-header">
+        <strong>Owner Analytics &amp; Self-Improvement</strong>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn btn-xs btn-emerald" id="btn-export-sft" title="Export KiCad-verified opt-in traces to SFT JSONL for LoRA retraining">Export SFT JSONL</button>
+          <button class="btn btn-xs btn-ghost" id="btn-refresh-analytics">Refresh</button>
+          <button class="btn btn-xs btn-ghost" id="btn-close-analytics">&times;</button>
+        </div>
+      </div>
+      <div id="analytics-content" class="analytics-body">
+        <p class="muted">Loading analytics...</p>
       </div>
     </div>
   </div>
