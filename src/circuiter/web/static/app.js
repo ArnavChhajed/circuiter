@@ -565,6 +565,7 @@ async function runAdvisorChat(message, { newBoard = false } = {}) {
       });
       editPromptBtn.addEventListener("click", () => {
         state.chatMode = "build";
+        state.forceNewDesign = res.mode === "design";
         updateChatModeUI();
         $("prompt-input").value = currentPrompt;
         $("prompt-input").focus();
@@ -1763,10 +1764,12 @@ function bindEvents() {
     if (!text || state.busy) return;
     $("prompt-input").value = "";
     if (state.chatMode === "advisor") {
+      state.forceNewDesign = false;
       await runAdvisorChat(text);
-    } else if (state.board) {
+    } else if (state.board && !state.forceNewDesign) {
       await runEdit(text);
     } else {
+      state.forceNewDesign = false;
       await runDesign(text);
     }
   });
