@@ -100,6 +100,10 @@ def test_anonymous_local_mode_cannot_access_owner_analytics(tmp_path: Path) -> N
     app = create_app(workspace_dir=tmp_path, require_auth=False)
     client = TestClient(app)
     assert client.get("/api/admin/analytics").status_code == 403
+    landing_html = client.get("/").text
+    assert "/studio?auth=login" in landing_html and "/studio?auth=register" in landing_html
+    studio_html = client.get("/studio").text
+    assert 'id="btn-login"' in studio_html and 'id="btn-signup"' in studio_html
 
 
 def test_saved_chats_memory_isolation_staged_edits_and_owner_analytics(tmp_path: Path, monkeypatch) -> None:

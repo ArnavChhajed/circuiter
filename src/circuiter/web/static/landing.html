@@ -4,238 +4,1036 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Circuiter Studio — Words to Verified KiCad PCBs</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #0b1020;
-      --panel: #121933;
-      --panel-2: #182242;
-      --border: #26335e;
-      --text: #eef2ff;
-      --muted: #9aa7cc;
-      --accent: #38bdf8;
-      --accent-2: #22c55e;
-      --warn: #f59e0b;
+      --bg: #070709;
+      --surface-1: #0d0d11;
+      --surface-2: #131319;
+      --surface-3: #1a1a22;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --border-gold: rgba(212, 175, 95, 0.32);
+      --text: #f4f3ef;
+      --text-2: #a8a69e;
+      --muted: #6f6d66;
+      --gold: #d4af5f;
+      --gold-bright: #ecd193;
+      --gold-dim: #9e7e39;
+      --gold-soft: rgba(212, 175, 95, 0.1);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.1);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     }
+
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: radial-gradient(circle at top right, #16234a 0%, var(--bg) 52%);
+      font-family: var(--font-sans);
+      background: var(--bg);
       color: var(--text);
       line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
     }
+
+    /* Subtle PCB dot-grid & single top obsidian-gold ambient glow */
+    .bg-atmosphere {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: -1;
+      background-image:
+        radial-gradient(ellipse 68% 42% at 50% -6%, rgba(212, 175, 95, 0.11), transparent 68%),
+        radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+      background-size: 100% 100%, 28px 28px;
+      mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 55%, rgba(0, 0, 0, 0.15) 100%);
+    }
+
     a { color: inherit; text-decoration: none; }
-    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    .container { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+
+    /* Sticky Glass Navigation */
+    .nav-wrap {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(7, 7, 9, 0.78);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+    }
     header {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 20px 0; border-bottom: 1px solid rgba(38,51,94,0.6);
-    }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
-    .brand-dot {
-      width: 12px; height: 12px; border-radius: 50%;
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.7);
-    }
-    nav { display: flex; gap: 18px; align-items: center; font-size: 14px; color: var(--muted); }
-    nav a:hover { color: var(--text); }
-    .btn {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 10px 18px; border-radius: 10px; font-weight: 600; font-size: 14px;
-      border: 1px solid var(--border); background: var(--panel); color: var(--text);
-      cursor: pointer; transition: transform .12s ease, border-color .12s ease, background .12s ease;
-    }
-    .btn:hover { transform: translateY(-1px); border-color: var(--accent); }
-    .btn-primary {
-      background: linear-gradient(135deg, #0284c7, #2563eb);
-      border-color: transparent; color: #fff;
-      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.35);
-    }
-    .btn-primary:hover { filter: brightness(1.08); }
-    .hero { padding: 72px 0 48px; text-align: center; }
-    .pill {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
-      background: rgba(56,189,248,0.12); color: var(--accent);
-      border: 1px solid rgba(56,189,248,0.3); margin-bottom: 18px;
-    }
-    h1 {
-      font-size: clamp(34px, 5vw, 56px); line-height: 1.08;
-      letter-spacing: -0.025em; margin: 0 auto 18px; max-width: 820px;
-    }
-    .lead {
-      font-size: 18px; color: var(--muted); max-width: 680px; margin: 0 auto 28px;
-    }
-    .cta-row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
-    .stats {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 14px; margin: 44px auto 0; max-width: 860px;
-    }
-    .stat {
-      background: rgba(18, 25, 51, 0.85); border: 1px solid var(--border);
-      border-radius: 12px; padding: 16px;
-    }
-    .stat b { display: block; font-size: 22px; color: var(--accent); }
-    .stat span { font-size: 13px; color: var(--muted); }
-    section { padding: 48px 0; }
-    h2 { font-size: 26px; margin: 0 0 8px; letter-spacing: -0.015em; }
-    .sub { color: var(--muted); margin: 0 0 24px; font-size: 15px; }
-    .grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
       gap: 16px;
     }
-    .card {
-      background: var(--panel); border: 1px solid var(--border);
-      border-radius: 14px; padding: 20px;
-      transition: border-color .15s ease, transform .15s ease;
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.02em;
     }
-    .card:hover { border-color: rgba(56,189,248,0.55); transform: translateY(-2px); }
-    .card h3 { margin: 0 0 8px; font-size: 16px; }
-    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(145deg, #1b1812 0%, #0d0d11 100%);
+      border: 1px solid var(--border-gold);
+      color: var(--gold-bright);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 18px rgba(212, 175, 95, 0.16), inset 0 1px 0 rgba(236, 209, 147, 0.25);
+    }
+    .brand-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--gold);
+      padding: 2px 7px;
+      border-radius: 99px;
+      background: var(--gold-soft);
+      border: 1px solid rgba(212, 175, 95, 0.22);
+    }
+
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 13.5px;
+      color: var(--text-2);
+    }
+    nav a.nav-link { transition: color 0.15s ease; }
+    nav a.nav-link:hover { color: var(--text); }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 9px 16px;
+      border-radius: 9px;
+      font-family: inherit;
+      font-weight: 500;
+      font-size: 13.5px;
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text);
+      cursor: pointer;
+      transition: border-color 0.16s ease, background 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+      white-space: nowrap;
+    }
+    .btn:hover {
+      border-color: var(--border-gold);
+      background: rgba(212, 175, 95, 0.07);
+      transform: translateY(-1px);
+    }
+    .btn-gold {
+      background: linear-gradient(135deg, #e6c982 0%, #c9a14a 55%, #a98130 100%);
+      border-color: rgba(236, 209, 147, 0.65);
+      color: #0b0905;
+      font-weight: 600;
+      box-shadow: 0 6px 24px rgba(212, 175, 95, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    }
+    .btn-gold:hover {
+      filter: brightness(1.06);
+      background: linear-gradient(135deg, #ecd193 0%, #d4af5f 55%, #b58c38 100%);
+      box-shadow: 0 8px 28px rgba(212, 175, 95, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    }
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--text-2);
+    }
+    .btn-ghost:hover {
+      color: var(--text);
+      border-color: var(--border);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 76px 0 44px;
+      text-align: center;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      letter-spacing: 0.02em;
+      color: var(--gold-bright);
+      background: rgba(212, 175, 95, 0.07);
+      border: 1px solid rgba(212, 175, 95, 0.24);
+      margin-bottom: 24px;
+    }
+    .pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--gold);
+      box-shadow: 0 0 10px var(--gold);
+      animation: pulse 2.4s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    h1 {
+      font-size: clamp(38px, 5.6vw, 66px);
+      font-weight: 700;
+      line-height: 1.04;
+      letter-spacing: -0.04em;
+      margin: 0 auto 20px;
+      max-width: 840px;
+      color: var(--text);
+    }
+    .gold-gradient {
+      background: linear-gradient(135deg, #f3dfa8 0%, #d4af5f 52%, #a88234 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .lead {
+      font-size: 17.5px;
+      line-height: 1.62;
+      color: var(--text-2);
+      max-width: 640px;
+      margin: 0 auto 30px;
+      font-weight: 400;
+    }
+
+    /* Interactive Hero Prompt Bar */
+    .prompt-shell {
+      max-width: 690px;
+      margin: 0 auto 14px;
+      padding: 6px;
+      border-radius: 14px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.015));
+      border: 1px solid var(--border-strong);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(212, 175, 95, 0.06);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .prompt-shell:focus-within {
+      border-color: var(--border-gold);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6), 0 0 0 3px rgba(212, 175, 95, 0.12);
+    }
+    .prompt-shell input {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 14px;
+      padding: 10px 14px;
+    }
+    .prompt-shell input::placeholder { color: var(--muted); }
+    .quick-prompts {
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-bottom: 44px;
+    }
+    .quick-chip {
+      font-size: 12px;
+      color: var(--text-2);
+      padding: 5px 11px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .quick-chip:hover {
+      color: var(--gold-bright);
+      border-color: var(--border-gold);
+      background: var(--gold-soft);
+    }
+
+    /* Product Showcase Frame (Linear / Raycast signature) */
+    .showcase-frame {
+      position: relative;
+      border-radius: 18px;
+      background: linear-gradient(180deg, #111116 0%, #09090c 100%);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(212, 175, 95, 0.12);
+      overflow: hidden;
+      text-align: left;
+    }
+    .showcase-frame::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 15%;
+      right: 15%;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(236, 209, 147, 0.65), transparent);
+    }
+    .showcase-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.015);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .win-dots { display: flex; gap: 6px; }
+    .win-dots span { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, 0.12); }
+    .win-dots span:first-child { background: rgba(212, 175, 95, 0.65); }
+    .showcase-pills { display: flex; gap: 8px; align-items: center; }
+    .s-pill {
+      padding: 2px 8px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      font-size: 10.5px;
+    }
+    .s-pill-ok {
+      color: var(--emerald);
+      border-color: rgba(52, 211, 153, 0.25);
+      background: var(--emerald-soft);
+    }
+    .s-pill-gold {
+      color: var(--gold-bright);
+      border-color: rgba(212, 175, 95, 0.28);
+      background: var(--gold-soft);
+    }
+
+    .showcase-body {
+      display: grid;
+      grid-template-columns: 260px 1fr 240px;
+      min-height: 310px;
+    }
+    .sc-pane { padding: 16px; }
+    .sc-left { border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+    .sc-right { border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+    .sc-label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+    .sc-msg {
+      padding: 10px 11px;
+      border-radius: 10px;
+      font-size: 12px;
+      line-height: 1.45;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+    }
+    .sc-msg-user {
+      border-color: rgba(212, 175, 95, 0.26);
+      background: rgba(212, 175, 95, 0.07);
+      color: var(--text);
+    }
+    .sc-msg strong { color: var(--gold-bright); font-weight: 600; }
+
+    .sc-canvas {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      background:
+        radial-gradient(circle at center, rgba(212, 175, 95, 0.06), transparent 65%),
+        radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+      background-size: 100% 100%, 16px 16px;
+    }
+    .sc-canvas svg { width: 100%; max-width: 470px; height: auto; filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.7)); }
+
+    .sc-metric {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .sc-metric span { color: var(--muted); }
+    .sc-metric b { font-family: var(--font-mono); font-size: 11.5px; color: var(--text); font-weight: 600; }
+    .sc-metric b.gold { color: var(--gold-bright); }
+    .sc-metric b.ok { color: var(--emerald); }
+
+    /* Precision Telemetry Strip */
+    .telemetry-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      margin-top: 28px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--surface-1);
+      overflow: hidden;
+    }
+    .t-item {
+      padding: 20px 22px;
+      border-right: 1px solid var(--border);
+    }
+    .t-item:last-child { border-right: none; }
+    .t-item b {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 21px;
+      font-weight: 600;
+      color: var(--gold-bright);
+      letter-spacing: -0.02em;
+      margin-bottom: 4px;
+    }
+    .t-item span { font-size: 12.5px; color: var(--text-2); }
+
+    /* Sections */
+    section { padding: 72px 0 0; }
+    .sec-head { max-width: 620px; margin-bottom: 30px; }
+    .sec-kicker {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--gold);
+      margin-bottom: 8px;
+    }
+    h2 {
+      font-size: clamp(26px, 3.2vw, 36px);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.12;
+      margin: 0 0 10px;
+    }
+    .sub { color: var(--text-2); margin: 0; font-size: 15px; }
+
+    /* Asymmetric Bento Grid with cursor spotlight */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 14px;
+    }
+    .bento-card {
+      position: relative;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      overflow: hidden;
+      transition: border-color 0.2s ease, transform 0.18s ease;
+    }
+    .bento-card::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.25s ease;
+      background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 50%), rgba(212, 175, 95, 0.1), transparent 65%);
+    }
+    .bento-card:hover {
+      border-color: var(--border-gold);
+      transform: translateY(-2px);
+    }
+    .bento-card:hover::after { opacity: 1; }
+    .span-7 { grid-column: span 7; }
+    .span-5 { grid-column: span 5; }
+    .span-4 { grid-column: span 4; }
+    .span-6 { grid-column: span 6; }
+
+    .b-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--gold-soft);
+      border: 1px solid rgba(212, 175, 95, 0.24);
+      color: var(--gold-bright);
+      margin-bottom: 14px;
+    }
+    .bento-card h3 {
+      margin: 0 0 8px;
+      font-size: 16.5px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+    .bento-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-2);
+      line-height: 1.55;
+    }
+    .b-meta {
+      margin-top: 16px;
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .b-tag {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-2);
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    /* 3-Step Pipeline */
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+    .step-card {
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      position: relative;
+    }
+    .step-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--gold);
+      letter-spacing: 0.08em;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .step-num::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: linear-gradient(90deg, rgba(212, 175, 95, 0.35), transparent);
+    }
+    .step-card h3 { margin: 0 0 6px; font-size: 16px; }
+    .step-card p { margin: 0; font-size: 13.5px; color: var(--text-2); }
+
+    /* Interactive Demo Blueprints */
+    .demos-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
     .demo-card {
-      display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
     }
-    .demo-tag {
-      display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase;
-      letter-spacing: .05em; color: var(--accent-2); margin-bottom: 6px;
+    .demo-card:hover {
+      border-color: var(--border-gold);
+      transform: translateY(-2px);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
     }
-    .code-box {
-      background: #070b16; border: 1px solid var(--border); border-radius: 12px;
-      padding: 16px 18px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 13px; color: #cbd5f5; overflow-x: auto;
+    .demo-kicker {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--gold);
+      margin-bottom: 8px;
     }
+    .demo-card h3 { margin: 0 0 8px; font-size: 16px; }
+    .demo-card p { margin: 0; font-size: 13.5px; color: var(--text-2); }
+    .demo-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--gold-bright);
+    }
+
+    /* MCP & CLI Code Card */
+    .code-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    .code-panel {
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-2);
+    }
+    .code-body {
+      margin: 0;
+      padding: 16px 18px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: #d8d5cc;
+      overflow-x: auto;
+      background: #09090c;
+    }
+    .code-body .c-muted { color: var(--muted); }
+    .code-body .c-gold { color: var(--gold-bright); }
+
+    /* Safety Callout */
     .safety {
-      background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.35);
-      border-radius: 14px; padding: 18px 20px; font-size: 14px; color: #fde68a;
+      margin-top: 64px;
+      background: rgba(212, 175, 95, 0.05);
+      border: 1px solid rgba(212, 175, 95, 0.24);
+      border-radius: 14px;
+      padding: 18px 22px;
+      font-size: 13.5px;
+      color: var(--text-2);
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
     }
+    .safety strong { color: var(--gold-bright); }
+
+    /* Footer */
     footer {
-      border-top: 1px solid rgba(38,51,94,0.6); padding: 28px 0 42px;
-      color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      margin-top: 68px;
+      border-top: 1px solid var(--border);
+      padding: 28px 0 42px;
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    footer a:hover { color: var(--gold-bright); }
+
+    @media (max-width: 960px) {
+      .showcase-body { grid-template-columns: 1fr; }
+      .sc-left, .sc-right { border: none; border-bottom: 1px solid var(--border); }
+      .telemetry-strip { grid-template-columns: repeat(2, 1fr); }
+      .t-item { border-bottom: 1px solid var(--border); }
+      .span-7, .span-5, .span-4, .span-6 { grid-column: span 12; }
+      .steps, .demos-grid, .code-grid { grid-template-columns: 1fr; }
+      nav a.nav-link { display: none; }
     }
   </style>
 </head>
 <body>
+  <div class="bg-atmosphere" aria-hidden="true"></div>
+
+  <div class="nav-wrap">
+    <div class="container">
+      <header>
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="6" y="6" width="12" height="12" rx="2"/>
+              <path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5"/>
+            </svg>
+          </span>
+          <span>Circuiter Studio</span>
+          <span class="brand-tag">KiCad 8</span>
+        </a>
+        <nav>
+          <a class="nav-link" href="#features">Capabilities</a>
+          <a class="nav-link" href="#demos">Blueprints</a>
+          <a class="nav-link" href="#mcp">MCP &amp; CLI</a>
+          <div class="nav-actions">
+            <a class="btn btn-ghost" id="nav-login" href="/studio?auth=login">Log In</a>
+            <a class="btn btn-gold" id="nav-signup" href="/studio?auth=register">Sign Up</a>
+            <a class="btn btn-gold" id="nav-studio" href="/studio" style="display:none;">Launch Studio &rarr;</a>
+          </div>
+        </nav>
+      </header>
+    </div>
+  </div>
+
   <div class="container">
-    <header>
-      <a class="brand" href="/">
-        <span class="brand-dot"></span>
-        <span>Circuiter Studio</span>
-      </a>
-      <nav>
-        <a href="#demos">Interactive Demos</a>
-        <a href="#features">How It Works</a>
-        <a href="#mcp">MCP &amp; CLI</a>
-        <a class="btn btn-primary" href="/studio">Launch Studio &rarr;</a>
-      </nav>
-    </header>
-
     <section class="hero">
-      <div class="pill">KiCad 8 Verified &bull; JLCPCB/LCSC Sourced &bull; Plain-English Explanations</div>
-      <h1>Turn plain English into real, manufacturable KiCad PCBs.</h1>
+      <div class="eyebrow">
+        <span class="pulse-dot"></span>
+        KiCad 8 Verified &middot; ENIG-Ready Exports &middot; Plain-English Explanations
+      </div>
+      <h1>Words to <span class="gold-gradient">verified</span> KiCad PCBs.</h1>
       <p class="lead">
-        Circuiter Studio compiles natural-language hardware prompts into deterministic KiCad 8 schematics and routed 2/4-layer PCBs, checks real ERC, DRC, and datasheets, estimates JLCPCB cost, and explains every engineering choice in simple terms.
+        Describe a circuit in plain English. Circuiter plans the architecture with you, sources real JLCPCB parts, generates deterministic KiCad 8 schematics and routed PCBs, and verifies 0 ERC &amp; 0 DRC before export.
       </p>
-      <div class="cta-row">
-        <a class="btn btn-primary" href="/studio">Open Circuiter Studio</a>
-        <a class="btn" href="#demos">Try an Interactive Demo Prompt</a>
+
+      <form class="prompt-shell" id="hero-prompt-form">
+        <input
+          type="text"
+          id="hero-prompt-input"
+          placeholder="e.g. USB-C ESP32-C3 weather board with BME280, OLED header, and M3 mounting holes..."
+          autocomplete="off"
+        />
+        <button type="submit" class="btn btn-gold">Design Board &rarr;</button>
+      </form>
+      <div class="quick-prompts">
+        <button type="button" class="quick-chip" data-prompt="Design a USB-C powered ESP32-C3 temperature sensor board with BME280 and red alert LED">ESP32-C3 + BME280 Sensor</button>
+        <button type="button" class="quick-chip" data-prompt="Design a USB-C powered OLED display and Qwiic I2C controller board with ESP32-C3 and reset button">OLED + Qwiic Controller</button>
+        <button type="button" class="quick-chip" data-prompt="Design a USB-C 5V to 3.3V regulated power breakout board with green status LED and mounting holes">USB-C 3.3V Power Breakout</button>
       </div>
 
-      <div class="stats">
-        <div class="stat"><b>40+ Parts</b><span>Datasheet-verified JLCPCB/LCSC pinouts &amp; footprints</span></div>
-        <div class="stat"><b>0 ERC / 0 DRC</b><span>Verified against real KiCad 8 CLI before export</span></div>
-        <div class="stat"><b>2 &amp; 4 Layers</b><span>Copper pours, net-class widths, Gerbers, BOM &amp; CPL</span></div>
-        <div class="stat"><b>Why Panel</b><span>Plain-English explanation of every part &amp; tradeoff</span></div>
+      <!-- Stylized Product Showcase: Matte-Black Soldermask & ENIG Gold PCB -->
+      <div class="showcase-frame">
+        <div class="showcase-bar">
+          <div class="win-dots"><span></span><span></span><span></span></div>
+          <span>circuiter-studio &mdash; esp32c3_weather_node.kicad_pcb</span>
+          <div class="showcase-pills">
+            <span class="s-pill s-pill-ok">ERC: 0</span>
+            <span class="s-pill s-pill-ok">DRC: 0</span>
+            <span class="s-pill s-pill-gold">JLCPCB ~$11.40</span>
+          </div>
+        </div>
+        <div class="showcase-body">
+          <div class="sc-pane sc-left">
+            <div class="sc-label">Hardware Advisor</div>
+            <div class="sc-msg sc-msg-user">Build a USB-C ESP32-C3 BME280 weather board with alert LED and M3 holes.</div>
+            <div class="sc-msg">
+              <strong>Recommended spec:</strong><br/>
+              &bull; USB-C 5V + 5.1k&Omega; CC pull-downs<br/>
+              &bull; AMS1117-3.3 LDO + 10&mu;F bulk caps<br/>
+              &bull; BME280 on I2C with 4.7k&Omega; pull-ups<br/>
+              &bull; 100% JLCPCB Basic passives
+            </div>
+          </div>
+
+          <div class="sc-canvas" aria-label="Matte-black and ENIG gold PCB layout preview">
+            <svg viewBox="0 0 480 260" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="pcbMask" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#141418"/>
+                  <stop offset="100%" stop-color="#09090c"/>
+                </linearGradient>
+                <linearGradient id="enigGold" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#f2dc9c"/>
+                  <stop offset="50%" stop-color="#d4af5f"/>
+                  <stop offset="100%" stop-color="#9e7a31"/>
+                </linearGradient>
+                <linearGradient id="usbShell" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#3f3f46"/>
+                  <stop offset="50%" stop-color="#27272a"/>
+                  <stop offset="100%" stop-color="#18181b"/>
+                </linearGradient>
+              </defs>
+              <!-- Matte-black PCB outline with hairline gold edge -->
+              <rect x="28" y="18" width="424" height="224" rx="14" fill="url(#pcbMask)" stroke="url(#enigGold)" stroke-opacity="0.55" stroke-width="1.5"/>
+              <!-- Subtle copper pour texture lines -->
+              <rect x="36" y="26" width="408" height="208" rx="9" fill="none" stroke="rgba(212,175,95,0.12)" stroke-dasharray="3 4"/>
+              <!-- 4 Corner M3 ENIG Gold Mounting Holes -->
+              <g>
+                <circle cx="50" cy="40" r="10" fill="url(#enigGold)" opacity="0.9"/><circle cx="50" cy="40" r="5.5" fill="#070709"/>
+                <circle cx="430" cy="40" r="10" fill="url(#enigGold)" opacity="0.9"/><circle cx="430" cy="40" r="5.5" fill="#070709"/>
+                <circle cx="50" cy="220" r="10" fill="url(#enigGold)" opacity="0.9"/><circle cx="50" cy="220" r="5.5" fill="#070709"/>
+                <circle cx="430" cy="220" r="10" fill="url(#enigGold)" opacity="0.9"/><circle cx="430" cy="220" r="5.5" fill="#070709"/>
+              </g>
+              <!-- Routed Traces (subtle gold power + crisp signal copper) -->
+              <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M 88 118 L 138 118 L 148 108 L 185 108" stroke="#d4af5f" stroke-width="2.4" opacity="0.85"/>
+                <path d="M 88 140 L 130 140 L 145 155 L 210 155" stroke="#d4af5f" stroke-width="2" opacity="0.55"/>
+                <path d="M 275 112 L 312 112 L 325 98 L 356 98" stroke="#e8c97a" stroke-width="1.6" opacity="0.8"/>
+                <path d="M 275 126 L 318 126 L 330 112 L 356 112" stroke="#e8c97a" stroke-width="1.6" opacity="0.8"/>
+                <path d="M 275 148 L 320 148 L 332 172 L 368 172" stroke="#a88234" stroke-width="1.6" opacity="0.85"/>
+              </g>
+              <!-- USB-C Receptacle -->
+              <rect x="24" y="100" width="54" height="58" rx="4" fill="url(#usbShell)" stroke="#71717a" stroke-width="1"/>
+              <text x="51" y="133" fill="#d4d4d8" font-family="JetBrains Mono, monospace" font-size="8.5" text-anchor="middle">USB-C</text>
+              <!-- AMS1117-3.3 LDO -->
+              <rect x="132" y="72" width="38" height="24" rx="2" fill="#18181f" stroke="#3f3f46"/>
+              <rect x="137" y="96" width="6" height="5" fill="url(#enigGold)"/>
+              <rect x="148" y="96" width="6" height="5" fill="url(#enigGold)"/>
+              <rect x="159" y="96" width="6" height="5" fill="url(#enigGold)"/>
+              <text x="151" y="66" fill="#a8a69e" font-family="JetBrains Mono, monospace" font-size="8" text-anchor="middle">U2 LDO 3V3</text>
+              <!-- Central ESP32-C3 QFN Package with ENIG Gold Pads -->
+              <rect x="206" y="88" width="72" height="84" rx="4" fill="#111117" stroke="#52525b" stroke-width="1.2"/>
+              <circle cx="215" cy="97" r="2.2" fill="url(#enigGold)"/>
+              <g fill="url(#enigGold)">
+                <rect x="199" y="102" width="7" height="4" rx="1"/><rect x="199" y="114" width="7" height="4" rx="1"/><rect x="199" y="126" width="7" height="4" rx="1"/><rect x="199" y="138" width="7" height="4" rx="1"/><rect x="199" y="150" width="7" height="4" rx="1"/>
+                <rect x="278" y="102" width="7" height="4" rx="1"/><rect x="278" y="114" width="7" height="4" rx="1"/><rect x="278" y="126" width="7" height="4" rx="1"/><rect x="278" y="138" width="7" height="4" rx="1"/><rect x="278" y="150" width="7" height="4" rx="1"/>
+              </g>
+              <text x="242" y="127" fill="#f4f3ef" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="600" text-anchor="middle">ESP32-C3</text>
+              <text x="242" y="140" fill="#d4af5f" font-family="JetBrains Mono, monospace" font-size="7.5" text-anchor="middle">U1 &middot; MINI-1</text>
+              <!-- BME280 Sensor -->
+              <rect x="356" y="86" width="44" height="36" rx="3" fill="#18181f" stroke="url(#enigGold)" stroke-opacity="0.7"/>
+              <circle cx="378" cy="104" r="4" fill="#27272a" stroke="#d4af5f" stroke-width="1"/>
+              <text x="378" y="79" fill="#a8a69e" font-family="JetBrains Mono, monospace" font-size="8" text-anchor="middle">U3 BME280</text>
+              <!-- Status LED -->
+              <rect x="368" y="164" width="18" height="14" rx="2" fill="#1f1a12" stroke="#d4af5f" stroke-width="1"/>
+              <circle cx="377" cy="171" r="3.5" fill="#ecd193"/>
+              <text x="377" y="191" fill="#a8a69e" font-family="JetBrains Mono, monospace" font-size="8" text-anchor="middle">D1 ALERT</text>
+              <!-- Silkscreen Board Title -->
+              <text x="240" y="222" fill="rgba(236,209,147,0.7)" font-family="JetBrains Mono, monospace" font-size="8.5" letter-spacing="1.4" text-anchor="middle">CIRCUITER REV 1.0 &middot; 58&times;38MM &middot; ENIG</text>
+            </svg>
+          </div>
+
+          <div class="sc-pane sc-right">
+            <div class="sc-label">Verification &amp; Cost</div>
+            <div class="sc-metric"><span>KiCad 8 ERC</span><b class="ok">0 Errors</b></div>
+            <div class="sc-metric"><span>KiCad 8 DRC</span><b class="ok">0 Errors</b></div>
+            <div class="sc-metric"><span>Datasheet Check</span><b class="ok">Verified</b></div>
+            <div class="sc-metric"><span>Est. 5&times; JLCPCB</span><b class="gold">$11.40</b></div>
+            <div class="sc-metric"><span>Exports</span><b>Gerber &middot; BOM</b></div>
+          </div>
+        </div>
       </div>
-    </section>
 
-    <section id="demos">
-      <h2>Interactive Demo Boards</h2>
-      <p class="sub">Click any starter prompt to open it directly in Circuiter Studio (works keyless in Demo mode or with Anthropic / OpenAI / Gemini keys).</p>
-      <div class="grid">
-        <a class="card demo-card" href="/studio?prompt=Design+a+USB-C+powered+ESP32-C3+temperature+sensor+board+with+BME280+and+red+alert+LED">
-          <div>
-            <div class="demo-tag">IoT Sensor &bull; 2-Layer</div>
-            <h3>ESP32-C3 Temperature Alert Board</h3>
-            <p>USB-C 5V input with CC resistors, AMS1117-3.3 LDO, BME280 I2C sensor with pull-ups, and GPIO-driven red alert LED.</p>
-          </div>
-          <span class="btn">Open in Studio &rarr;</span>
-        </a>
-
-        <a class="card demo-card" href="/studio?prompt=Design+a+USB-C+powered+OLED+display+and+Qwiic+I2C+controller+board+with+ESP32-C3+and+reset+button">
-          <div>
-            <div class="demo-tag">Display &amp; Qwiic &bull; 2-Layer</div>
-            <h3>ESP32-C3 OLED + Qwiic Hub</h3>
-            <p>SSD1306 OLED header, JST-SH Qwiic I2C expansion port, reset switch, and decoupling capacitors placed automatically.</p>
-          </div>
-          <span class="btn">Open in Studio &rarr;</span>
-        </a>
-
-        <a class="card demo-card" href="/studio?prompt=Design+a+USB-C+5V+to+3.3V+regulated+power+breakout+board+with+green+status+LED+and+mounting+holes">
-          <div>
-            <div class="demo-tag">Power Breakout &bull; Fab-Ready</div>
-            <h3>USB-C 5V &rarr; 3.3V Power Breakout</h3>
-            <p>Clean regulated bench power board with JLCPCB Basic parts, corner M3 mounting holes, and ready-to-order Gerbers.</p>
-          </div>
-          <span class="btn">Open in Studio &rarr;</span>
-        </a>
+      <div class="telemetry-strip">
+        <div class="t-item"><b>68+</b><span>KiCad-verified training &amp; RAG boards</span></div>
+        <div class="t-item"><b>0 / 0</b><span>ERC &amp; DRC errors verified via KiCad 8 CLI</span></div>
+        <div class="t-item"><b>40+</b><span>Datasheet-verified JLCPCB/LCSC parts</span></div>
+        <div class="t-item"><b>2 &amp; 4L</b><span>Copper pours, Gerbers, BOM &amp; CPL ready</span></div>
       </div>
     </section>
 
     <section id="features">
-      <h2>Built for Real Hardware, Not Hallucinated Netlists</h2>
-      <p class="sub">Every board goes through a strict CircuitIR, sandboxed Builder API, real KiCad 8 checks, and pre-fab sign-off.</p>
-      <div class="grid">
-        <div class="card">
-          <h3>Deterministic KiCad 8 Output</h3>
-          <p>Generates real <code>.kicad_pro</code>, <code>.kicad_sch</code>, and <code>.kicad_pcb</code> files you can open and edit in KiCad 8 anytime.</p>
+      <div class="sec-head">
+        <div class="sec-kicker">Precision Engineering</div>
+        <h2>Everything from idea to fab files, in one workspace.</h2>
+        <p class="sub">Built like a modern code IDE for hardware — deterministic Python IR under the hood, plain-English explanations on top.</p>
+      </div>
+
+      <div class="bento">
+        <div class="bento-card span-7">
+          <div class="b-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a7 7 0 0 1 7 7c0 2.6-1.4 4.8-3.5 6L15 18H9l-.5-3C6.4 13.8 5 11.6 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg>
+          </div>
+          <h3>Hardware Advisor Copilot &amp; Plain-English Why Panel</h3>
+          <p>Before routing a single trace, the Advisor asks about major engineering trade-offs — power rail, MCU, sensor bus, mounting holes, and JLCPCB Basic part cost — and explains every component choice in simple terms.</p>
+          <div class="b-meta">
+            <span class="b-tag">Guided Trade-offs</span>
+            <span class="b-tag">Board Reviews</span>
+            <span class="b-tag">Plain-English BOM</span>
+          </div>
         </div>
-        <div class="card">
-          <h3>Live JLCPCB Cost &amp; Pre-Fab Sign-Off</h3>
-          <p>Calculates 2/4-layer PCB fab, SMT setup, Basic vs. Extended feeder fees, and checks ERC/DRC/Gerbers/BOM/CPL before ordering.</p>
+
+        <div class="bento-card span-5">
+          <div class="b-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="18" rx="1.5"/><rect x="13" y="3" width="8" height="18" rx="1.5"/></svg>
+          </div>
+          <h3>Schematic + PCB + 3D Split View</h3>
+          <p>Switch cleanly between IEEE/IEC schematics, photorealistic 2-layer PCB artwork with pin labels, live side-by-side Split View with cross-probing, mm ruler, and 3D inspection.</p>
+          <div class="b-meta">
+            <span class="b-tag">Cross-Probing</span>
+            <span class="b-tag">Quick Find &#8984;K</span>
+            <span class="b-tag">Drag Reposition</span>
+          </div>
         </div>
-        <div class="card">
-          <h3>Interactive Studio, 3D &amp; Hardware Diffs</h3>
-          <p>Upload existing KiCad <code>.zip</code> projects, drag-reposition parts + re-route, accept/reject staged diffs, restore history, and export 3D <code>.glb</code>.</p>
+
+        <div class="bento-card span-4">
+          <div class="b-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg>
+          </div>
+          <h3>Real KiCad 8 Auto-Fix Loop</h3>
+          <p>Every generated board runs through real <code>kicad-cli</code> ERC, DRC, and datasheet sanity checks — automatically repairing pinout or clearance errors before you ever see the export.</p>
         </div>
-        <div class="card">
-          <h3>Plain-English Engineering Explanations</h3>
-          <p>Every design includes an <code>EXPLANATION.md</code> and Studio <strong>Why</strong> panel explaining power rails, pull-ups, current limits, and safety margins simply.</p>
+
+        <div class="bento-card span-4">
+          <div class="b-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M9 10h6M9 14h6"/></svg>
+          </div>
+          <h3>JLCPCB Cost &amp; Pre-Fab Sign-Off</h3>
+          <p>Instant BOM + Basic/Extended feeder fee breakdown, pre-manufacturing checklist, and one-click Gerbers ZIP, JLCPCB BOM CSV, CPL CSV, and native KiCad files.</p>
         </div>
-        <div class="card">
-          <h3>Accounts, Workspaces &amp; Async SSE Jobs</h3>
-          <p>SQLite or PostgreSQL persistence, per-user workspaces, hashed <code>circ_...</code> API keys, and live SSE progress streaming.</p>
+
+        <div class="bento-card span-4">
+          <div class="b-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="4"/></svg>
+          </div>
+          <h3>Saved Chats, Memory &amp; Self-Improvement</h3>
+          <p>Sign in with Google or email to keep private saved chats, editable hardware memory (preferred MCU, power rail, holes), and opt-in verified trace learning.</p>
         </div>
-        <div class="card">
-          <h3>Opt-In Verified Training Pipeline</h3>
-          <p>Your designs stay private by default. Optional verified trace logging + LoRA fine-tuning harness lets you train custom PCB models.</p>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head">
+        <div class="sec-kicker">Workflow</div>
+        <h2>From prompt to JLCPCB cart in three steps.</h2>
+      </div>
+      <div class="steps">
+        <div class="step-card">
+          <div class="step-num">01 &middot; DESCRIBE</div>
+          <h3>Chat your requirements</h3>
+          <p>Describe the circuit or upload an existing KiCad <code>.zip</code>. Your saved hardware preferences apply automatically unless overridden.</p>
         </div>
+        <div class="step-card">
+          <div class="step-num">02 &middot; VERIFY</div>
+          <h3>Inspect diffs, schematic &amp; PCB</h3>
+          <p>Review PR-style hardware diffs, cross-probe nets between schematic and PCB, and confirm 0 ERC / 0 DRC against real KiCad 8.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-num">03 &middot; MANUFACTURE</div>
+          <h3>Download production files</h3>
+          <p>Pass the automated Pre-Fab checklist, review JLCPCB assembly cost, and export Gerbers, BOM, and CPL in one click.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="demos">
+      <div class="sec-head">
+        <div class="sec-kicker">Interactive Blueprints</div>
+        <h2>Try a verified board in one click.</h2>
+        <p class="sub">Works keyless in Demo mode or with Claude, OpenAI, Gemini, or your fine-tuned local QLoRA model.</p>
+      </div>
+      <div class="demos-grid">
+        <a class="demo-card" href="/studio?prompt=Design+a+USB-C+powered+ESP32-C3+temperature+sensor+board+with+BME280+and+red+alert+LED">
+          <div>
+            <div class="demo-kicker">IoT Sensor &middot; 2-Layer</div>
+            <h3>ESP32-C3 Temperature Alert Board</h3>
+            <p>USB-C 5V input with CC resistors, AMS1117-3.3 LDO, BME280 I2C sensor with pull-ups, and GPIO-driven alert LED.</p>
+          </div>
+          <div class="demo-cta"><span>Open in Studio</span><span>&rarr;</span></div>
+        </a>
+
+        <a class="demo-card" href="/studio?prompt=Design+a+USB-C+powered+OLED+display+and+Qwiic+I2C+controller+board+with+ESP32-C3+and+reset+button">
+          <div>
+            <div class="demo-kicker">Display &amp; Qwiic &middot; 2-Layer</div>
+            <h3>ESP32-C3 OLED + Qwiic Hub</h3>
+            <p>SSD1306 OLED header, JST-SH Qwiic I2C expansion port, tactile reset switch, and decoupling capacitors placed automatically.</p>
+          </div>
+          <div class="demo-cta"><span>Open in Studio</span><span>&rarr;</span></div>
+        </a>
+
+        <a class="demo-card" href="/studio?prompt=Design+a+USB-C+5V+to+3.3V+regulated+power+breakout+board+with+green+status+LED+and+mounting+holes">
+          <div>
+            <div class="demo-kicker">Power Utility &middot; 2-Layer</div>
+            <h3>USB-C 5V &rarr; 3.3V Power Breakout</h3>
+            <p>Compact regulated 3.3V breadboard power module with 4-pin output header, status LED, and M3 corner mounting holes.</p>
+          </div>
+          <div class="demo-cta"><span>Open in Studio</span><span>&rarr;</span></div>
+        </a>
       </div>
     </section>
 
     <section id="mcp">
-      <h2>Use via Browser, CLI, Docker, or MCP</h2>
-      <p class="sub">Connect Claude Desktop, Cursor, or Windsurf to Circuiter via stdio (<code>circuiter mcp</code>) or hosted HTTP (<code>POST /mcp</code> with Bearer API key).</p>
-      <div class="code-box"># Launch locally
-circuiter serve --port 8000
+      <div class="sec-head">
+        <div class="sec-kicker">Developer &amp; Agent Native</div>
+        <h2>Use from Studio, CLI, or any MCP client.</h2>
+        <p class="sub">Connect Claude Desktop, Cursor, or Windsurf directly to Circuiter's verified KiCad 8 toolchain.</p>
+      </div>
+      <div class="code-grid">
+        <div class="code-panel">
+          <div class="code-head"><span>Terminal &middot; Local CLI</span><span>bash</span></div>
+          <pre class="code-body"><span class="c-muted"># Launch Circuiter Studio locally</span>
+<span class="c-gold">circuiter serve</span> --port 8000
 
-# Design, route, cost-estimate &amp; pre-fab check from the terminal
-circuiter design "USB-C ESP32-C3 BME280 sensor board" -o out/my_board
-circuiter estimate-cost out/my_board/my_board.circuiter.json --qty 5
-circuiter prefab-check out/my_board/my_board.circuiter.json \
-  --sch out/my_board/my_board.kicad_sch \
-  --pcb out/my_board/my_board.kicad_pcb \
-  --fab-dir out/my_board/fab</div>
-    </section>
+<span class="c-muted"># Generate, verify &amp; export a board from CLI</span>
+<span class="c-gold">circuiter design</span> "USB-C ESP32-C3 BME280 weather board" -o out/weather
+<span class="c-gold">circuiter estimate-cost</span> out/weather/circuit_ir.json --qty 5
+<span class="c-gold">circuiter prefab-check</span> out/weather</pre>
+        </div>
+        <div class="code-panel">
+          <div class="code-head"><span>Hosted MCP &middot; Claude / Cursor</span><span>json-rpc</span></div>
+          <pre class="code-body"><span class="c-muted"># Local stdio MCP server</span>
+<span class="c-gold">circuiter mcp</span>
 
-    <section>
-      <div class="safety">
-        <strong>Safety Scope:</strong> Circuiter is strictly scoped to safe low-voltage DC boards (&le; 24V DC). Mains AC, high-voltage power electronics, bare unprotected Li-ion BMS, medical life-support, and automotive safety-critical designs are automatically refused.
+<span class="c-muted"># Hosted HTTP MCP with per-user API key</span>
+POST https://&lt;your-domain&gt;/mcp
+Authorization: Bearer <span class="c-gold">circ_...</span></pre>
+        </div>
       </div>
     </section>
 
+    <div class="safety">
+      <div>
+        <strong>Low-Voltage Safety Boundary (&le;24V DC):</strong> Circuiter is purpose-built for safe low-voltage DC electronics (USB 5V, 3.3V logic, 12V–24V DC actuators &amp; sensors). Mains AC, high-voltage power electronics, bare Li-ion BMS, and safety-critical medical/automotive hardware are intentionally blocked.
+      </div>
+    </div>
+
     <footer>
-      <span>Circuiter Studio &mdash; Private AI-Native PCB Design Engine</span>
-      <span><a href="/studio">Open Studio</a> &bull; <a href="/api/health">API Health</a></span>
+      <span>Circuiter Studio &mdash; AI-Native KiCad PCB Design Engine</span>
+      <span><a href="/studio">Open Studio</a> &middot; <a href="/studio?auth=login">Log In</a> &middot; <a href="/api/health">API Health</a></span>
     </footer>
   </div>
+
+  <script>
+    // Swap Log In / Sign Up to signed-in Studio CTA when authenticated
+    fetch("/api/auth/me").then((r) => r.ok ? r.json() : null).then((me) => {
+      if (me && me.user && me.user.authenticated) {
+        const login = document.getElementById("nav-login");
+        const signup = document.getElementById("nav-signup");
+        const studio = document.getElementById("nav-studio");
+        if (login) login.style.display = "none";
+        if (signup) signup.style.display = "none";
+        if (studio) {
+          studio.textContent = (me.user.display_name || me.user.email) + " \u2192 Studio";
+          studio.style.display = "inline-flex";
+        }
+      }
+    }).catch(() => {});
+
+    // Launch Studio via sessionStorage (falling back to URL fragment, never sent to server) so custom drafts stay out of access logs
+    const launchWithPrompt = (text) => {
+      const trimmed = (text || "").trim();
+      let stored = false;
+      if (trimmed) {
+        try {
+          sessionStorage.setItem("circuiter_pending_prompt", trimmed);
+          stored = true;
+        } catch {}
+      }
+      window.location.href = (trimmed && !stored)
+        ? "/studio#prompt=" + encodeURIComponent(trimmed)
+        : "/studio";
+    };
+    document.getElementById("hero-prompt-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      launchWithPrompt(document.getElementById("hero-prompt-input")?.value || "");
+    });
+    document.querySelectorAll(".quick-chip").forEach((chip) => {
+      chip.addEventListener("click", () => launchWithPrompt(chip.dataset.prompt || ""));
+    });
+
+    // Subtle cursor-tracking gold spotlight on Bento cards
+    document.querySelectorAll(".bento-card").forEach((card) => {
+      card.addEventListener("mousemove", (e) => {
+        const rect = card.getBoundingClientRect();
+        card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+        card.style.setProperty("--my", `${e.clientY - rect.top}px`);
+      });
+    });
+  </script>
 </body>
 </html>

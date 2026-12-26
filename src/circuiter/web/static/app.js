@@ -84,29 +84,43 @@ async function refreshAuthState() {
     state.user = me.user;
     state.requireAuth = Boolean(me.require_auth);
     state.googleOAuthEnabled = Boolean(me.google_oauth_enabled);
+    const authed = Boolean(me.user?.authenticated);
     const btn = $("btn-account");
     if (btn) {
-      btn.textContent = me.user?.authenticated ? (me.user.display_name || me.user.email) : "Account";
+      btn.textContent = authed ? (me.user.display_name || me.user.email) : "Account";
+      btn.classList.toggle("hidden", !authed);
     }
+    $("btn-login")?.classList.toggle("hidden", authed);
+    $("btn-signup")?.classList.toggle("hidden", authed);
     const analyticsBtn = $("btn-analytics");
     if (analyticsBtn) {
       analyticsBtn.classList.toggle("hidden", !me.user?.is_admin);
     }
     const optSelf = $("opt-self-improve");
     if (optSelf) {
-      optSelf.checked = me.user?.self_improve_opt_in !== false;
+      optSelf.checked = Boolean(me.user?.self_improve_opt_in);
     }
     renderAccountModal();
 
     // Enforce mandatory login gate in hosted mode until signed in
-    const mustGate = state.requireAuth && !me.user?.authenticated;
+    const mustGate = state.requireAuth && !authed;
+    const params = new URLSearchParams(window.location.search);
+    const requestedAuth = params.get("auth");
+    if (!authed && (requestedAuth === "login" || requestedAuth === "register")) {
+      state.authMode = requestedAuth;
+      renderAccountModal();
+      $("account-modal")?.classList.remove("hidden");
+      params.delete("auth");
+      const clean = params.toString();
+      window.history.replaceState({}, "", window.location.pathname + (clean ? "?" + clean : ""));
+    }
     if (mustGate) {
       $("account-modal")?.classList.remove("hidden");
     }
     $("btn-close-account")?.classList.toggle("hidden", mustGate);
     $("auth-gate-note")?.classList.toggle("hidden", !mustGate);
 
-    const authErr = new URLSearchParams(window.location.search).get("auth_error");
+    const authErr = params.get("auth_error");
     if (authErr && $("auth-error")) {
       $("auth-error").textContent = "Google sign-in was cancelled or failed. Please try again.";
       $("account-modal")?.classList.remove("hidden");
@@ -123,6 +137,7 @@ function renderAccountModal() {
   signedIn.classList.toggle("hidden", !authed);
   $("btn-google-signin")?.classList.toggle("hidden", !state.googleOAuthEnabled);
   $("google-auth-divider")?.classList.toggle("hidden", !state.googleOAuthEnabled);
+  $("google-auth-setup-note")?.classList.toggle("hidden", state.googleOAuthEnabled);
   if (authed) {
     if ($("account-modal-title")) $("account-modal-title").textContent = "Account, Memory & API Keys";
     $("account-display-name").textContent = state.user.display_name || state.user.email;
@@ -130,16 +145,16 @@ function renderAccountModal() {
       (state.user.email || "") + (state.user.auth_provider === "google" ? " (Google)" : "");
     refreshApiKeys();
   } else {
-    if ($("account-modal-title")) {
-      $("account-modal-title").textContent = state.requireAuth
-        ? "Sign In to Circuiter Studio"
-        : "Account & Hosted API Keys";
-    }
     const isReg = state.authMode === "register";
+    if ($("account-modal-title")) {
+      $("account-modal-title").textContent = isReg
+        ? "Create Your Circuiter Account"
+        : "Log In to Circuiter Studio";
+    }
     $("tab-auth-login")?.classList.toggle("active", !isReg);
     $("tab-auth-register")?.classList.toggle("active", isReg);
     $("auth-name")?.classList.toggle("hidden", !isReg);
-    if ($("btn-auth-submit")) $("btn-auth-submit").textContent = isReg ? "Create Account" : "Sign In";
+    if ($("btn-auth-submit")) $("btn-auth-submit").textContent = isReg ? "Sign Up" : "Log In";
   }
 }
 
@@ -2366,13 +2381,17 @@ function resetWorkspaceUI() {
     }
   });
 
-  // Account & API Keys Modal
-  $("btn-account")?.addEventListener("click", () => {
+  // Account, Log In & Sign Up Modal
+  const openAuthModal = (mode) => {
+    if (mode) state.authMode = mode;
     $("account-modal")?.classList.remove("hidden");
     $("apikey-created")?.classList.add("hidden");
     if ($("auth-error")) $("auth-error").textContent = "";
     renderAccountModal();
-  });
+  };
+  $("btn-login")?.addEventListener("click", () => openAuthModal("login"));
+  $("btn-signup")?.addEventListener("click", () => openAuthModal("register"));
+  $("btn-account")?.addEventListener("click", () => openAuthModal(null));
   $("btn-close-account")?.addEventListener("click", () => {
     if (state.requireAuth && !state.user?.authenticated) return;
     $("account-modal")?.classList.add("hidden");
@@ -2458,8 +2477,19 @@ function resetWorkspaceUI() {
     }
   });
 
-  // Pre-fill prompt input when launched from a landing-page demo card (/studio?prompt=...)
-  const urlPrompt = new URLSearchParams(window.location.search).get("prompt");
+  // Pre-fill prompt input when launched from landing page (sessionStorage / URL fragment for custom drafts, ?prompt= for demo cards)
+  let pendingPrompt = "";
+  try {
+    pendingPrompt = sessionStorage.getItem("circuiter_pending_prompt") || "";
+    if (pendingPrompt) sessionStorage.removeItem("circuiter_pending_prompt");
+  } catch {}
+  if (!pendingPrompt && window.location.hash.startsWith("#prompt=")) {
+    try {
+      pendingPrompt = decodeURIComponent(window.location.hash.slice("#prompt=".length));
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+    } catch {}
+  }
+  const urlPrompt = pendingPrompt || new URLSearchParams(window.location.search).get("prompt");
   if (urlPrompt && $("prompt-input")) {
     $("prompt-input").value = urlPrompt;
     $("prompt-input").focus();
