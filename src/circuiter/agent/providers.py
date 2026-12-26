@@ -9,8 +9,10 @@ agent -> KiCad -> ERC/DRC -> explanation loop can be tested immediately.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+from pathlib import Path
 from typing import Any, Optional, Protocol
 
 import httpx
@@ -261,6 +263,88 @@ class DemoProvider:
     def _emit_design_code(self, prompt: str) -> str:
         request = self._extract_design_request(prompt)
         low = request.lower()
+
+        # Check if request targets a specialized architecture covered by the verified board corpus
+        specialized_keywords = (
+            "stm32",
+            "rp2040",
+            "atmega328",
+            "arduino",
+            "attiny85",
+            "esp32-s3",
+            "esp32s3",
+            "can bus",
+            "tja1050",
+            "rs485",
+            "rs-485",
+            "max485",
+            "modbus",
+            "mpu6050",
+            "imu",
+            "ina219",
+            "current sensor",
+            "sht30",
+            "bh1750",
+            "lux",
+            "ds18b20",
+            "1-wire",
+            "tmp102",
+            "drv8833",
+            "motor",
+            "ws2812",
+            "neopixel",
+            "buzzer",
+            "mp1584",
+            "tps62203",
+            "ap2112",
+            "lm358",
+            "op-amp",
+            "opamp",
+            "cp2102",
+            "ch340",
+            "sd card",
+            "microsd",
+            "eeprom",
+            "at24c256",
+            "barrel jack",
+            "12v",
+        )
+        if any(k in low for k in specialized_keywords):
+            from circuiter.agent.board_rag import retrieve_verified_boards
+
+            matches = retrieve_verified_boards(request, mode="design", top_k=1)
+            if matches and matches[0].score >= 2.0:
+                code = matches[0].example.builder_code.strip()
+                # Derive a request-specific project_name so distinct specialized designs don't collide in shared output dirs
+                req_slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:28] or "circuiter_board"
+                code = re.sub(
+                    r'(CircuitBuilder\(\s*(?:project_name\s*=\s*)?)"[^"]+"',
+                    rf'\1"{req_slug}"',
+                    code,
+                    count=1,
+                )
+                # Respect explicit negative mounting-hole instructions
+                neg_m = list(
+                    re.finditer(
+                        r"\b(?:without|no)\s+(?:(?:m3|corner|mounting)\s+)+holes?"
+                        r"(?:\s*(?:or|and|/)\s*(?:(?:m3|corner|mounting)\s+)+holes?)*\b",
+                        low,
+                    )
+                )
+                pos_m = [
+                    m
+                    for m in re.finditer(
+                        r"\b(?:mounting\s+holes?|m3\s+(?:mounting\s+)?holes?|corner\s+(?:m3\s+)?holes?)\b",
+                        low,
+                    )
+                    if not any(nm.start() <= m.start() < nm.end() for nm in neg_m)
+                ]
+                if neg_m and (not pos_m or neg_m[-1].end() > pos_m[-1].end()):
+                    code = "\n".join(
+                        ln for ln in code.splitlines() if "add_mounting_holes" not in ln
+                    )
+                return code
+
         want_esp32 = any(k in low for k in ("esp32", "wifi", "wi-fi", "ble", "mcu", "microcontroller"))
         want_bme280 = any(k in low for k in ("bme280", "temperature", "humidity", "pressure", "sensor"))
         want_red_alert = any(k in low for k in ("red led", "red light", "alarm", "alert", "above 30"))
@@ -531,12 +615,145 @@ class DemoProvider:
         return "\n".join(lines)
 
 
+class LocalLoRAProvider:
+    """Local Hugging Face + PEFT QLoRA provider for running fine-tuned Circuiter PCB adapters.
+
+    Loads the base CausalLM (in 4-bit NF4 on CUDA GPUs when bitsandbytes is available)
+    and attaches the trained LoRA adapter directory lazily on first generation.
+    """
+
+    provider_name = "local_lora"
+
+    def __init__(
+        self,
+        *,
+        base_model: Optional[str] = None,
+        adapter_path: Optional[str] = None,
+        max_new_tokens: int = 1024,
+        load_in_4bit: bool = True,
+    ) -> None:
+        self.adapter_path = adapter_path or os.environ.get("CIRCUITER_LORA_ADAPTER")
+        env_base = os.environ.get("CIRCUITER_BASE_MODEL") or None
+        inferred_base: Optional[str] = None
+        if not base_model and not env_base and self.adapter_path:
+            adapter_cfg_path = Path(self.adapter_path) / "adapter_config.json"
+            if adapter_cfg_path.is_file():
+                try:
+                    cfg_data = json.loads(adapter_cfg_path.read_text(encoding="utf-8"))
+                    cand = cfg_data.get("base_model_name_or_path")
+                    if isinstance(cand, str) and cand.strip():
+                        inferred_base = cand.strip()
+                except (OSError, ValueError):
+                    pass
+        self.base_model = (
+            base_model
+            or env_base
+            or inferred_base
+            or "Qwen/Qwen2.5-Coder-3B-Instruct"
+        )
+        self.model = (
+            f"{self.base_model}+{Path(self.adapter_path).name}"
+            if self.adapter_path
+            else self.base_model
+        )
+        self.max_new_tokens = max_new_tokens
+        self.load_in_4bit = load_in_4bit
+        self._tokenizer: Any = None
+        self._model_obj: Any = None
+
+    def _ensure_loaded(self) -> None:
+        if self._model_obj is not None and self._tokenizer is not None:
+            return
+        try:
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+        except ImportError as exc:
+            raise RuntimeError(
+                "LocalLoRAProvider requires torch, transformers, peft, and bitsandbytes. "
+                "Install them in your environment to run local fine-tuned models."
+            ) from exc
+
+        if self.adapter_path and not Path(self.adapter_path).exists():
+            raise FileNotFoundError(
+                f"Configured LoRA adapter path does not exist: {self.adapter_path}"
+            )
+
+        has_cuda = torch.cuda.is_available()
+        tok_src = self.adapter_path if (self.adapter_path and Path(self.adapter_path).is_dir()) else self.base_model
+        self._tokenizer = AutoTokenizer.from_pretrained(tok_src, trust_remote_code=False)
+        if self._tokenizer.pad_token is None:
+            self._tokenizer.pad_token = self._tokenizer.eos_token
+
+        load_kwargs: dict[str, Any] = {"trust_remote_code": False}
+        if has_cuda and self.load_in_4bit:
+            use_bf16 = torch.cuda.get_device_capability(0)[0] >= 8
+            compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
+            load_kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=compute_dtype,
+                bnb_4bit_use_double_quant=True,
+            )
+            load_kwargs["dtype"] = compute_dtype
+            load_kwargs["device_map"] = "auto"
+        elif has_cuda:
+            load_kwargs["dtype"] = torch.float16
+            load_kwargs["device_map"] = "auto"
+
+        base = AutoModelForCausalLM.from_pretrained(self.base_model, **load_kwargs)
+        if self.adapter_path:
+            from peft import PeftModel
+
+            base = PeftModel.from_pretrained(base, self.adapter_path)
+        base.eval()
+        self._model_obj = base
+
+    def generate(self, messages: list[LLMMessage], *, temperature: float = 0.2) -> LLMResponse:
+        import torch
+
+        self._ensure_loaded()
+        chat_msgs = [{"role": m.role, "content": m.content} for m in messages]
+        prompt_text = self._tokenizer.apply_chat_template(
+            chat_msgs, tokenize=False, add_generation_prompt=True
+        )
+        inputs = self._tokenizer(prompt_text, return_tensors="pt")
+        device = next(self._model_obj.parameters()).device
+        inputs = {k: v.to(device) for k, v in inputs.items()}
+        input_len = int(inputs["input_ids"].shape[1])
+
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": self.max_new_tokens,
+            "pad_token_id": self._tokenizer.pad_token_id,
+            "eos_token_id": self._tokenizer.eos_token_id,
+        }
+        if temperature > 0.0:
+            gen_kwargs["do_sample"] = True
+            gen_kwargs["temperature"] = max(temperature, 0.05)
+            gen_kwargs["top_p"] = 0.9
+        else:
+            gen_kwargs["do_sample"] = False
+
+        with torch.no_grad():
+            output_ids = self._model_obj.generate(**inputs, **gen_kwargs)
+
+        new_tokens = output_ids[0][input_len:]
+        text = self._tokenizer.decode(new_tokens, skip_special_tokens=True)
+        return LLMResponse(
+            content=text,
+            provider=self.provider_name,
+            model=self.model,
+            input_tokens=input_len,
+            output_tokens=int(len(new_tokens)),
+        )
+
+
 def create_provider(
     provider: str = "auto",
     *,
     model: Optional[str] = None,
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
+    adapter_path: Optional[str] = None,
 ) -> LLMProvider:
     """Instantiate an LLM provider by name, or auto-detect from environment variables."""
     norm = provider.strip().lower()
@@ -547,11 +764,15 @@ def create_provider(
             norm = "openai"
         elif os.environ.get("GEMINI_API_KEY"):
             norm = "gemini"
+        elif os.environ.get("CIRCUITER_LORA_ADAPTER"):
+            norm = "local_lora"
         else:
             norm = "demo"
 
     if norm == "demo":
         return DemoProvider()
+    if norm in ("local_lora", "lora", "local"):
+        return LocalLoRAProvider(base_model=model, adapter_path=adapter_path)
     if norm == "openai":
         kwargs: dict[str, Any] = {}
         if model:
@@ -580,4 +801,6 @@ def create_provider(
             kwargs["base_url"] = base_url
         return GeminiProvider(**kwargs)
 
-    raise ValueError(f"Unsupported provider '{provider}'. Choose: auto, openai, anthropic, gemini, demo.")
+    raise ValueError(
+        f"Unsupported provider '{provider}'. Choose: auto, openai, anthropic, gemini, local_lora, demo."
+    )

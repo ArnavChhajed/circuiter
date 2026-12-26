@@ -17,7 +17,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from circuiter.agent.loop import AgentRunResult, SYSTEM_PROMPT
+from circuiter.agent.loop import AgentRunResult, COMPACT_SYSTEM_PROMPT, SYSTEM_PROMPT
 
 
 class VerifiedTraceRecord(BaseModel):
@@ -114,13 +114,19 @@ class TraceLogger:
         return record
 
 
-def export_sft_jsonl(trace_file: str | Path, out_jsonl: str | Path) -> int:
+def export_sft_jsonl(
+    trace_file: str | Path,
+    out_jsonl: str | Path,
+    *,
+    compact_system_prompt: bool = True,
+) -> int:
     """Convert a verified trace JSONL file into chat-SFT `{"messages": [...]}` JSONL for LoRA fine-tuning."""
     src = Path(trace_file)
     dst = Path(out_jsonl)
     if not src.exists():
         raise FileNotFoundError(f"Trace file not found: {src}")
 
+    sys_prompt = COMPACT_SYSTEM_PROMPT if compact_system_prompt else SYSTEM_PROMPT
     dst.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     with src.open("r", encoding="utf-8") as fin, dst.open("w", encoding="utf-8") as fout:
@@ -137,11 +143,11 @@ def export_sft_jsonl(trace_file: str | Path, out_jsonl: str | Path) -> int:
                     f"Instruction:\n{rec.prompt}"
                 )
             else:
-                user_msg = f"Design a PCB for this request:\n{rec.prompt}"
+                user_msg = f"Design a new PCB:\n\n{rec.prompt}"
 
             sft_example = {
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": user_msg},
                     {"role": "assistant", "content": f"```python\n{rec.builder_code}\n```"},
                 ],

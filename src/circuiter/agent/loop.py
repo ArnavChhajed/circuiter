@@ -13,6 +13,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from circuiter.agent.board_rag import build_board_rag_context
 from circuiter.agent.explainer import explain_circuit_markdown
 from circuiter.agent.providers import LLMMessage, LLMProvider, create_provider
 from circuiter.agent.sandbox import SandboxError, execute_builder_code, extract_python_code
@@ -103,6 +104,30 @@ def _build_system_prompt() -> str:
 SYSTEM_PROMPT = _build_system_prompt()
 
 
+def _build_compact_system_prompt() -> str:
+    """Compact (~220-token) system prompt for QLoRA fine-tuning and local LoRA inference.
+
+    Keeps full prompt + verified CircuitBuilder completion well under 2048 tokens so
+    training never truncates assistant code and local inference runs ~5x faster on T4 GPUs.
+    """
+    block_names = ", ".join(sorted(ALL_BLOCKS))
+    return (
+        "You are Circuiter, an expert hardware & PCB design engineer.\n"
+        "Respond ONLY with a single ```python ... ``` code block that constructs `ir = b.build()` "
+        "using the pre-imported `CircuitBuilder` API. Do NOT write imports or raw KiCad files.\n"
+        "Pre-imported blocks: " + block_names + ".\n"
+        "Core API: `CircuitBuilder(name, summary, width_mm, height_mm)`, `CircuitBuilder.from_ir(existing_ir)`, "
+        "`b.add_verified_part(ref, part_key, value=...)`, `b.add_decoupling(ic_ref, power_net, 'GND')`, "
+        "`b.connect(net, (ref, pin), ..., is_power=..., voltage_v=...)`, `b.add_copper_pour(net, layer=...)`, "
+        "`b.add_mounting_holes()`, `b.add_silkscreen_label(text, x_mm, y_mm)`, `b.set_4layer_stackup()`, "
+        "`b.explain(topic, choice, why_simple)`, `ir = b.build()`.\n"
+        "Safety: low-voltage DC (<=24V) only; zero ERC/DRC/datasheet errors."
+    )
+
+
+COMPACT_SYSTEM_PROMPT = _build_compact_system_prompt()
+
+
 class CircuitAgent:
     """Orchestrates LLM generation -> sandbox -> KiCad 8 -> ERC/DRC/datasheet auto-fix -> explanation."""
 
@@ -134,13 +159,19 @@ class CircuitAgent:
         max_attempts: int = 3,
     ) -> AgentRunResult:
         """Design a new circuit from a natural-language prompt and verify it with KiCad."""
-        rag_ctx = build_rag_context(prompt, top_k=5)
-        user_prompt = (
-            f"Design a complete, ERC-clean low-voltage PCB for this request:\n{prompt}\n\n"
-            "Use built-in verified parts or sub-circuit blocks, add decoupling capacitors and pull-ups where needed, "
-            "and explain every major design choice in simple terms."
-            + (f"\n\n{rag_ctx}" if rag_ctx else "")
-        )
+        is_local_lora = getattr(self.provider, "provider_name", "") == "local_lora"
+        if is_local_lora:
+            user_prompt = f"Design a new PCB:\n\n{prompt}"
+        else:
+            rag_ctx = build_rag_context(prompt, top_k=5)
+            board_rag_ctx = build_board_rag_context(prompt, mode="design", top_k=2)
+            user_prompt = (
+                f"Design a complete, ERC-clean low-voltage PCB for this request:\n{prompt}\n\n"
+                "Use built-in verified parts or sub-circuit blocks, add decoupling capacitors and pull-ups where needed, "
+                "and explain every major design choice in simple terms."
+                + (f"\n\n{rag_ctx}" if rag_ctx else "")
+                + (f"\n\n{board_rag_ctx}" if board_rag_ctx else "")
+            )
         return self._run_loop(
             prompt=prompt,
             initial_user_message=user_prompt,
@@ -158,15 +189,29 @@ class CircuitAgent:
         max_attempts: int = 3,
     ) -> AgentRunResult:
         """Edit an existing CircuitIR from a natural-language instruction and produce a HardwareDiff."""
-        existing_summary = existing_ir.model_dump_json(indent=2)
-        rag_ctx = build_rag_context(instruction, top_k=4)
-        user_prompt = (
-            f"Existing CircuitIR (`existing_ir` is pre-loaded in scope):\n```json\n{existing_summary}\n```\n\n"
-            f"Edit instruction:\n{instruction}\n\n"
-            "Start with `b = CircuitBuilder.from_ir(existing_ir)`, apply only the requested changes, "
-            "add a `b.explain(...)` entry explaining what changed and why, and finish with `ir = b.build()`."
-            + (f"\n\n{rag_ctx}" if rag_ctx else "")
-        )
+        is_local_lora = getattr(self.provider, "provider_name", "") == "local_lora"
+        if is_local_lora:
+            comp_summary = ", ".join(f"{c.ref}:{c.value}" for c in existing_ir.components)
+            net_summary = ", ".join(n.name for n in existing_ir.nets)
+            user_prompt = (
+                f"Edit the existing board (`existing_ir` is pre-loaded):\n"
+                f"Project: {existing_ir.project_name} ({existing_ir.board.width_mm}x{existing_ir.board.height_mm}mm)\n"
+                f"Components: {comp_summary}\n"
+                f"Nets: {net_summary}\n\n"
+                f"Instruction:\n{instruction}"
+            )
+        else:
+            existing_summary = existing_ir.model_dump_json(indent=2)
+            rag_ctx = build_rag_context(instruction, top_k=4)
+            board_rag_ctx = build_board_rag_context(instruction, mode="edit", top_k=2)
+            user_prompt = (
+                f"Existing CircuitIR (`existing_ir` is pre-loaded in scope):\n```json\n{existing_summary}\n```\n\n"
+                f"Edit instruction:\n{instruction}\n\n"
+                "Start with `b = CircuitBuilder.from_ir(existing_ir)`, apply only the requested changes, "
+                "add a `b.explain(...)` entry explaining what changed and why, and finish with `ir = b.build()`."
+                + (f"\n\n{rag_ctx}" if rag_ctx else "")
+                + (f"\n\n{board_rag_ctx}" if board_rag_ctx else "")
+            )
         return self._run_loop(
             prompt=instruction,
             initial_user_message=user_prompt,
@@ -185,8 +230,10 @@ class CircuitAgent:
         max_attempts: int,
     ) -> AgentRunResult:
         out_dir.mkdir(parents=True, exist_ok=True)
+        is_local_lora = getattr(self.provider, "provider_name", "") == "local_lora"
+        sys_prompt = COMPACT_SYSTEM_PROMPT if is_local_lora else _build_system_prompt()
         messages: list[LLMMessage] = [
-            LLMMessage(role="system", content=_build_system_prompt()),
+            LLMMessage(role="system", content=sys_prompt),
             LLMMessage(role="user", content=initial_user_message),
         ]
 
