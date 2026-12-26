@@ -198,9 +198,24 @@ async function loadSavedChat(threadId) {
       $("chat-empty")?.classList.toggle("hidden", (thread.messages || []).length > 0);
     }
     state.advisorHistory = [];
+    let lastUserText = "";
     for (const m of thread.messages || []) {
-      const tag = m.meta?.mode === "design" ? "Design" : m.meta?.mode === "edit" ? "Edit" : "Saved Chat";
-      appendChatMessage(m.role === "assistant" ? "assistant" : "user", m.content, tag);
+      if (m.role === "assistant" && m.meta?.mode === "advisor") {
+        renderAdvisorResponseCard(
+          {
+            reply: m.content,
+            mode: m.meta.advisor_mode || (thread.board_id ? "edit" : "design"),
+            questions: m.meta.questions || [],
+            suggested_prompt: m.meta.suggested_prompt || lastUserText,
+            ready_to_build: m.meta.ready_to_build !== false,
+          },
+          lastUserText
+        );
+      } else {
+        const tag = m.meta?.mode === "design" ? "Design" : m.meta?.mode === "edit" ? "Edit" : "Saved Chat";
+        appendChatMessage(m.role === "assistant" ? "assistant" : "user", m.content, tag);
+        if (m.role === "user") lastUserText = m.content;
+      }
       state.advisorHistory.push({ role: m.role, text: m.content });
     }
     if (thread.board_id && thread.board_id !== state.board?.board_id) {
@@ -484,7 +499,18 @@ function setBusy(isBusy) {
 /* ==================== BOARD LOADING & INSPECTOR PANELS ==================== */
 
 function loadBoard(payload, { preserveChat = false } = {}) {
+  const prevBoardId = state.board?.board_id || null;
   state.board = payload;
+  if (!preserveChat && payload?.board_id && payload.board_id !== prevBoardId) {
+    const activeChat = state.savedChats.find((c) => c.thread_id === state.activeThreadId);
+    if (!activeChat || (activeChat.board_id && activeChat.board_id !== payload.board_id)) {
+      const matchingChat = state.savedChats.find((c) => c.board_id === payload.board_id);
+      state.activeThreadId = matchingChat ? matchingChat.thread_id : null;
+      const sel = $("chat-select");
+      if (sel) sel.value = state.activeThreadId || "";
+      if ($("btn-delete-chat")) $("btn-delete-chat").disabled = !state.activeThreadId;
+    }
+  }
   state.highlightedNet = null;
   state.selectedCompRef = null;
   state.measurePts = [];
@@ -704,122 +730,123 @@ async function runAdvisorChat(message, { newBoard = false } = {}) {
     refreshMemory();
 
     state.advisorHistory.push({ role: "assistant", text: res.reply });
-    const msgEl = appendChatMessage("assistant", res.reply, res.mode === "edit" ? "Board Review" : "Hardware Plan");
-    const localSelections = {};
-
-    if (res.questions && res.questions.length) {
-      const qWrap = document.createElement("div");
-      qWrap.className = "advisor-questions";
-
-      for (const q of res.questions) {
-        const card = document.createElement("div");
-        card.className = "adv-q-card";
-        card.innerHTML = `
-          <div class="adv-q-topic">${escapeHtml(q.topic)}</div>
-          <div class="adv-q-text">${escapeHtml(q.question)}</div>
-          ${q.why_it_matters ? `<div class="adv-q-why">${escapeHtml(q.why_it_matters)}</div>` : ""}
-          <div class="adv-options"></div>
-        `;
-        const optWrap = card.querySelector(".adv-options");
-        for (const opt of q.options || []) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = `adv-opt-btn ${opt.recommended ? "selected" : ""}`;
-          if (opt.recommended) localSelections[q.id] = opt.value;
-          btn.innerHTML = `
-            <div class="adv-opt-top">
-              <span>${escapeHtml(opt.label)}</span>
-              ${opt.recommended ? '<span class="rec-pill">Recommended</span>' : ""}
-            </div>
-            ${opt.reason ? `<div class="adv-opt-reason">${escapeHtml(opt.reason)}</div>` : ""}
-          `;
-          btn.addEventListener("click", () => {
-            optWrap.querySelectorAll(".adv-opt-btn").forEach((b) => b.classList.remove("selected"));
-            btn.classList.add("selected");
-            localSelections[q.id] = opt.value;
-            if (!res.ready_to_build) {
-              // On safety refusal, clicking a safe alternative starts a clean safe new-board Advisor turn
-              state.advisorHistory = [];
-              runAdvisorChat(`Design a safe low-voltage board with ${opt.value}`, { newBoard: true });
-              return;
-            }
-            updatePreview(true);
-          });
-          optWrap.appendChild(btn);
-        }
-        qWrap.appendChild(card);
-      }
-      msgEl.appendChild(qWrap);
-    }
-
-    // Build / Apply CTA box — only rendered when Advisor approves ready_to_build
-    let currentPrompt = res.suggested_prompt || message;
-    const baseSpec =
-      res.mode === "edit"
-        ? message
-        : state.advisorHistory
-            .filter((m) => m.role === "user")
-            .map((m) => m.text.trim())
-            .filter(Boolean)
-            .join(". ");
-
-    let updatePreview = () => {};
-    if (res.ready_to_build) {
-      const buildBox = document.createElement("div");
-      buildBox.className = "adv-build-box";
-      const previewEl = document.createElement("div");
-      previewEl.className = "adv-build-preview";
-      const actionsEl = document.createElement("div");
-      actionsEl.className = "adv-build-actions";
-
-      const ctaBtn = document.createElement("button");
-      ctaBtn.type = "button";
-      ctaBtn.className = "btn btn-sm btn-emerald";
-      ctaBtn.textContent = res.mode === "edit" ? "Apply Recommended Edit" : "Build This Board";
-
-      const editPromptBtn = document.createElement("button");
-      editPromptBtn.type = "button";
-      editPromptBtn.className = "btn btn-xs btn-ghost";
-      editPromptBtn.textContent = "Edit Prompt";
-
-      updatePreview = (userChangedSelection = false) => {
-        if (!userChangedSelection && res.suggested_prompt) {
-          currentPrompt = res.suggested_prompt;
-        } else {
-          currentPrompt = buildSynthesizedPrompt(baseSpec || message, res.questions, localSelections) || res.suggested_prompt || message;
-        }
-        previewEl.innerHTML = `<strong>Ready spec:</strong> ${escapeHtml(currentPrompt)}`;
-      };
-      updatePreview(false);
-
-      ctaBtn.addEventListener("click", () => {
-        if (res.mode === "edit" && state.board) {
-          // Always stage Advisor recommended edits so the user can review & accept/reject the Hardware Diff
-          runEdit(currentPrompt, { forceStaged: true });
-        } else {
-          runDesign(currentPrompt);
-        }
-      });
-      editPromptBtn.addEventListener("click", () => {
-        state.chatMode = "build";
-        state.forceNewDesign = res.mode === "design";
-        updateChatModeUI();
-        $("prompt-input").value = currentPrompt;
-        $("prompt-input").focus();
-      });
-
-      actionsEl.appendChild(ctaBtn);
-      actionsEl.appendChild(editPromptBtn);
-      buildBox.appendChild(previewEl);
-      buildBox.appendChild(actionsEl);
-      msgEl.appendChild(buildBox);
-    }
+    renderAdvisorResponseCard(res, message);
 
     $("chat-feed").scrollTop = $("chat-feed").scrollHeight;
   } catch (err) {
     appendChatMessage("assistant", `Advisor error: ${err.message}`, "Error");
   } finally {
     setBusy(false);
+  }
+}
+
+function renderAdvisorResponseCard(res, message) {
+  const msgEl = appendChatMessage("assistant", res.reply, res.mode === "edit" ? "Board Review" : "Hardware Plan");
+  const localSelections = {};
+
+  if (res.questions && res.questions.length) {
+    const qWrap = document.createElement("div");
+    qWrap.className = "advisor-questions";
+
+    for (const q of res.questions) {
+      const card = document.createElement("div");
+      card.className = "adv-q-card";
+      card.innerHTML = `
+        <div class="adv-q-topic">${escapeHtml(q.topic)}</div>
+        <div class="adv-q-text">${escapeHtml(q.question)}</div>
+        ${q.why_it_matters ? `<div class="adv-q-why">${escapeHtml(q.why_it_matters)}</div>` : ""}
+        <div class="adv-options"></div>
+      `;
+      const optWrap = card.querySelector(".adv-options");
+      for (const opt of q.options || []) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `adv-opt-btn ${opt.recommended ? "selected" : ""}`;
+        if (opt.recommended) localSelections[q.id] = opt.value;
+        btn.innerHTML = `
+          <div class="adv-opt-top">
+            <span>${escapeHtml(opt.label)}</span>
+            ${opt.recommended ? '<span class="rec-pill">Recommended</span>' : ""}
+          </div>
+          ${opt.reason ? `<div class="adv-opt-reason">${escapeHtml(opt.reason)}</div>` : ""}
+        `;
+        btn.addEventListener("click", () => {
+          optWrap.querySelectorAll(".adv-opt-btn").forEach((b) => b.classList.remove("selected"));
+          btn.classList.add("selected");
+          localSelections[q.id] = opt.value;
+          if (!res.ready_to_build) {
+            state.advisorHistory = [];
+            runAdvisorChat(`Design a safe low-voltage board with ${opt.value}`, { newBoard: true });
+            return;
+          }
+          updatePreview(true);
+        });
+        optWrap.appendChild(btn);
+      }
+      qWrap.appendChild(card);
+    }
+    msgEl.appendChild(qWrap);
+  }
+
+  let currentPrompt = res.suggested_prompt || message;
+  const baseSpec =
+    res.mode === "edit"
+      ? message
+      : state.advisorHistory
+          .filter((m) => m.role === "user")
+          .map((m) => m.text.trim())
+          .filter(Boolean)
+          .join(". ");
+
+  let updatePreview = () => {};
+  if (res.ready_to_build) {
+    const buildBox = document.createElement("div");
+    buildBox.className = "adv-build-box";
+    const previewEl = document.createElement("div");
+    previewEl.className = "adv-build-preview";
+    const actionsEl = document.createElement("div");
+    actionsEl.className = "adv-build-actions";
+
+    const ctaBtn = document.createElement("button");
+    ctaBtn.type = "button";
+    ctaBtn.className = "btn btn-sm btn-emerald";
+    ctaBtn.textContent = res.mode === "edit" ? "Apply Recommended Edit" : "Build This Board";
+
+    const editPromptBtn = document.createElement("button");
+    editPromptBtn.type = "button";
+    editPromptBtn.className = "btn btn-xs btn-ghost";
+    editPromptBtn.textContent = "Edit Prompt";
+
+    updatePreview = (userChangedSelection = false) => {
+      if (!userChangedSelection && res.suggested_prompt) {
+        currentPrompt = res.suggested_prompt;
+      } else {
+        currentPrompt = buildSynthesizedPrompt(baseSpec || message, res.questions, localSelections) || res.suggested_prompt || message;
+      }
+      previewEl.innerHTML = `<strong>Ready spec:</strong> ${escapeHtml(currentPrompt)}`;
+    };
+    updatePreview(false);
+
+    ctaBtn.addEventListener("click", () => {
+      if (res.mode === "edit" && state.board) {
+        runEdit(currentPrompt, { forceStaged: true });
+      } else {
+        runDesign(currentPrompt);
+      }
+    });
+    editPromptBtn.addEventListener("click", () => {
+      state.chatMode = "build";
+      state.forceNewDesign = res.mode === "design";
+      updateChatModeUI();
+      $("prompt-input").value = currentPrompt;
+      $("prompt-input").focus();
+    });
+
+    actionsEl.appendChild(ctaBtn);
+    actionsEl.appendChild(editPromptBtn);
+    buildBox.appendChild(previewEl);
+    buildBox.appendChild(actionsEl);
+    msgEl.appendChild(buildBox);
   }
 }
 
