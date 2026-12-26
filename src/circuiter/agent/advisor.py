@@ -425,8 +425,12 @@ def advise_circuit(
 
     resp = _deterministic_advise(message, hist, current_ir)
     if user_memory_context and resp.mode == "design" and resp.ready_to_build:
-        # Surface memory awareness clearly in the advisor reply when the user has saved hardware preferences
-        pref_lines = [ln[2:] for ln in user_memory_context.splitlines() if ln.startswith("- ")]
-        if pref_lines:
-            resp.reply = f"{resp.reply}\n\n*Applying your saved hardware memory: {'; '.join(pref_lines[:3])}.*"
+        from circuiter.agent.memory import apply_memory_defaults_to_prompt
+
+        updated_prompt = apply_memory_defaults_to_prompt(resp.suggested_prompt, user_memory_context)
+        if updated_prompt != resp.suggested_prompt:
+            resp.suggested_prompt = updated_prompt
+            pref_lines = [ln[2:] for ln in user_memory_context.splitlines() if ln.startswith("- ")]
+            if pref_lines:
+                resp.reply = f"{resp.reply}\n\n*Applied your saved hardware memory defaults: {'; '.join(pref_lines[:3])}.*"
     return resp

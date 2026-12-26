@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from circuiter.agent.board_rag import build_board_rag_context
 from circuiter.agent.explainer import explain_circuit_markdown
+from circuiter.agent.memory import apply_memory_defaults_to_prompt
 from circuiter.agent.providers import LLMMessage, LLMProvider, create_provider
 from circuiter.agent.sandbox import SandboxError, execute_builder_code, extract_python_code
 from circuiter.builder.blocks import ALL_BLOCKS
@@ -166,15 +167,20 @@ class CircuitAgent:
             mem_prefix = f"{user_memory_context}\n\n" if user_memory_context else ""
             user_prompt = f"{mem_prefix}Design a new PCB:\n\n{prompt}"
         else:
-            rag_ctx = build_rag_context(prompt, top_k=5)
+            effective_prompt = (
+                apply_memory_defaults_to_prompt(prompt, user_memory_context)
+                if user_memory_context and getattr(self.provider, "provider_name", "") == "demo"
+                else prompt
+            )
+            rag_ctx = build_rag_context(effective_prompt, top_k=5)
             board_rag_ctx = build_board_rag_context(
-                prompt,
+                effective_prompt,
                 mode="design",
                 top_k=2,
                 extra_trace_paths=extra_rag_traces,
             )
             user_prompt = (
-                f"Design a complete, ERC-clean low-voltage PCB for this request:\n{prompt}\n\n"
+                f"Design a complete, ERC-clean low-voltage PCB for this request:\n{effective_prompt}\n\n"
                 "Use built-in verified parts or sub-circuit blocks, add decoupling capacitors and pull-ups where needed, "
                 "and explain every major design choice in simple terms."
                 + (f"\n\n{user_memory_context}" if user_memory_context else "")
@@ -224,9 +230,9 @@ class CircuitAgent:
             user_prompt = (
                 f"Existing CircuitIR (`existing_ir` is pre-loaded in scope):\n```json\n{existing_summary}\n```\n\n"
                 f"Edit instruction:\n{instruction}\n\n"
-                + (f"{user_memory_context}\n\n" if user_memory_context else "")
-                + "Start with `b = CircuitBuilder.from_ir(existing_ir)`, apply only the requested changes, "
+                "Start with `b = CircuitBuilder.from_ir(existing_ir)`, apply only the requested changes, "
                 "add a `b.explain(...)` entry explaining what changed and why, and finish with `ir = b.build()`."
+                + (f"\n\n{user_memory_context}" if user_memory_context else "")
                 + (f"\n\n{rag_ctx}" if rag_ctx else "")
                 + (f"\n\n{board_rag_ctx}" if board_rag_ctx else "")
             )
