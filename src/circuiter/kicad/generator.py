@@ -118,9 +118,60 @@ def _render_lib_symbol(comp: ComponentSpec) -> str:
     return "\n".join(lines)
 
 
+def _render_pwr_flag_lib_symbol() -> str:
+    """Render an embedded KiCad 8 power:PWR_FLAG symbol (non-BOM, non-PCB) for external power rails."""
+    return "\n".join(
+        [
+            '    (symbol "power:PWR_FLAG"',
+            '      (power)',
+            '      (pin_numbers hide)',
+            '      (pin_names (offset 0) hide)',
+            '      (exclude_from_sim no)',
+            '      (in_bom no)',
+            '      (on_board no)',
+            '      (property "Reference" "#FLG" (at 0 1.905 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+            '      (property "Value" "PWR_FLAG" (at 0 3.81 0) (effects (font (size 1.27 1.27))))',
+            '      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+            '      (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+            '      (symbol "PWR_FLAG_0_0"',
+            '        (pin power_out line (at 0 0 90) (length 0)',
+            '          (name "pwr" (effects (font (size 1.27 1.27))))',
+            '          (number "1" (effects (font (size 1.27 1.27))))',
+            '        )',
+            '      )',
+            '    )',
+        ]
+    )
+
+
+def _find_undriven_power_nets(ir: CircuitIR) -> list[str]:
+    """Return power nets that have power_in pins but no power_out pin (e.g. USB-C VBUS, barrel jack, Qwiic)."""
+    pin_etypes: dict[tuple[str, str], PinElectricalType] = {}
+    for comp in ir.components:
+        for pin in comp.pins:
+            pin_etypes[(comp.ref, pin.number)] = pin.electrical_type
+
+    undriven: list[str] = []
+    for net in ir.nets:
+        if not net.is_power:
+            continue
+        has_power_in = False
+        has_power_out = False
+        for ep in net.endpoints:
+            etype = pin_etypes.get((ep.ref, ep.pin))
+            if etype == PinElectricalType.POWER_IN:
+                has_power_in = True
+            elif etype == PinElectricalType.POWER_OUT:
+                has_power_out = True
+        if has_power_in and not has_power_out:
+            undriven.append(net.name)
+    return undriven
+
+
 def _generate_schematic(ir: CircuitIR) -> str:
     """Generate a valid KiCad 8 .kicad_sch file from CircuitIR."""
     sheet_uuid = _stable_uuid(f"{ir.project_name}:sheet")
+    undriven_power_nets = _find_undriven_power_nets(ir)
 
     # Build lookup: (ref, pin_number) -> net_name
     pin_to_net: dict[tuple[str, str], str] = {}
@@ -142,6 +193,8 @@ def _generate_schematic(ir: CircuitIR) -> str:
         '  (lib_symbols',
     ]
 
+    if undriven_power_nets:
+        lines.append(_render_pwr_flag_lib_symbol())
     for comp in ir.components:
         lines.append(_render_lib_symbol(comp))
     lines.append("  )")
@@ -229,6 +282,50 @@ def _generate_schematic(ir: CircuitIR) -> str:
                 wire_and_label_lines.append(
                     f'  (no_connect (at {sheet_px:.2f} {sheet_py:.2f}) (uuid "{nc_uuid}"))'
                 )
+
+    # Emit PWR_FLAG symbols for externally-fed power rails (USB-C VBUS, barrel jack, Qwiic, etc.)
+    for flg_idx, net_name in enumerate(undriven_power_nets):
+        fx = _snap_grid(25.4 + flg_idx * 25.4)
+        fy = _snap_grid(25.4)
+        flg_ref = f"#FLG{flg_idx + 1:02d}"
+        flg_uuid = _stable_uuid(f"{ir.project_name}:pwrflag:{net_name}")
+        pin_uuid = _stable_uuid(f"{ir.project_name}:pwrflag_pin:{net_name}")
+        wire_uuid = _stable_uuid(f"{ir.project_name}:pwrflag_wire:{net_name}")
+        label_uuid = _stable_uuid(f"{ir.project_name}:pwrflag_lbl:{net_name}")
+        lines.extend(
+            [
+                f'  (symbol (lib_id "power:PWR_FLAG") (at {fx:.2f} {fy:.2f} 0) (unit 1)',
+                '    (exclude_from_sim no)',
+                '    (in_bom no)',
+                '    (on_board no)',
+                '    (dnp no)',
+                f'    (uuid "{flg_uuid}")',
+                f'    (property "Reference" {quote_str(flg_ref)} (at {fx:.2f} {fy - 2.54:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+                f'    (property "Value" "PWR_FLAG" (at {fx:.2f} {fy - 3.81:.2f} 0) (effects (font (size 1.27 1.27))))',
+                f'    (property "Footprint" "" (at {fx:.2f} {fy:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+                f'    (property "Datasheet" "" (at {fx:.2f} {fy:.2f} 0) (effects (font (size 1.27 1.27)) (hide yes)))',
+                f'    (pin "1" (uuid "{pin_uuid}"))',
+                '    (instances',
+                f'      (project {quote_str(ir.project_name)}',
+                f'        (path "/{sheet_uuid}" (reference {quote_str(flg_ref)}) (unit 1))',
+                '      )',
+                '    )',
+                '  )',
+            ]
+        )
+        wire_and_label_lines.extend(
+            [
+                f'  (wire (pts (xy {fx:.2f} {fy:.2f}) (xy {fx + 5.08:.2f} {fy:.2f}))',
+                '    (stroke (width 0) (type default))',
+                f'    (uuid "{wire_uuid}")',
+                '  )',
+                f'  (label {quote_str(net_name)} (at {fx + 5.08:.2f} {fy:.2f} 0)',
+                '    (fields_autoplaced yes)',
+                '    (effects (font (size 1.016 1.016)) (justify left bottom))',
+                f'    (uuid "{label_uuid}")',
+                '  )',
+            ]
+        )
 
     lines.extend(wire_and_label_lines)
     lines.extend(

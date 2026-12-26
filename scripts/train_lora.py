@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         import torch
         from datasets import load_dataset
-        from peft import LoraConfig as PeftLoraConfig, prepare_model_for_kbit_training
+        from peft import LoraConfig as PeftLoraConfig, get_peft_model, prepare_model_for_kbit_training
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
         from trl import SFTConfig, SFTTrainer
     except ImportError as exc:
@@ -72,12 +72,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    # Turing GPUs (e.g. Tesla T4, sm_75) lack native BF16 tensor cores; only use BF16 on Ampere+ (sm_80+).
+    use_bf16 = bool(
+        torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8
+    )
+    compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
+
     bnb_config = None
     if cfg.quantization == "4bit_nf4":
         bnb_config = BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_compute_dtype=compute_dtype,
             bnb_4bit_use_double_quant=True,
         )
     elif cfg.quantization == "8bit":
@@ -90,12 +96,17 @@ def main(argv: list[str] | None = None) -> int:
     model = AutoModelForCausalLM.from_pretrained(
         cfg.base_model,
         quantization_config=bnb_config,
-        torch_dtype=torch.bfloat16,
+        dtype=compute_dtype,
         device_map="auto",
         trust_remote_code=False,
     )
     if bnb_config is not None:
         model = prepare_model_for_kbit_training(model)
+    if not use_bf16:
+        # Ensure no leftover bfloat16 params remain (which break PyTorch FP16 GradScaler on T4)
+        for param in model.parameters():
+            if param.dtype == torch.bfloat16:
+                param.data = param.data.to(torch.float32 if param.requires_grad else torch.float16)
 
     peft_cfg = PeftLoraConfig(
         r=cfg.lora_r,
@@ -105,6 +116,12 @@ def main(argv: list[str] | None = None) -> int:
         bias="none",
         task_type="CAUSAL_LM",
     )
+    model = get_peft_model(model, peft_cfg)
+    if not use_bf16:
+        # Cast trainable LoRA weights to fp32 so PyTorch FP16 GradScaler works cleanly on Turing (T4)
+        for param in model.parameters():
+            if param.requires_grad and param.dtype != torch.float32:
+                param.data = param.data.to(torch.float32)
 
     has_val = bool(args.val and n_val > 0)
     data_files = {"train": str(args.train)}
@@ -112,21 +129,39 @@ def main(argv: list[str] | None = None) -> int:
         data_files["validation"] = str(args.val)
     ds = load_dataset("json", data_files=data_files)
 
+    # Convert conversational `messages` into prompt/completion pairs so `completion_only_loss=True`
+    # masks system+user tokens and focuses 100% of gradient updates on verified CircuitBuilder code.
+    def _to_prompt_completion(example: dict) -> dict:
+        msgs = example.get("messages") or []
+        if len(msgs) >= 2 and msgs[-1].get("role") == "assistant":
+            return {"prompt": msgs[:-1], "completion": [msgs[-1]]}
+        return example
+
+    ds = ds.map(_to_prompt_completion, remove_columns=[c for c in ds["train"].column_names if c != "messages"])
+    if "messages" in ds["train"].column_names:
+        ds = ds.remove_columns(["messages"])
+
+    steps_per_epoch = max(1, n_train // max(1, cfg.batch_size * cfg.grad_accum_steps))
+    warmup_steps = max(1, int(round(cfg.warmup_ratio * steps_per_epoch * cfg.epochs)))
+
     sft_cfg = SFTConfig(
         output_dir=cfg.output_dir,
         num_train_epochs=cfg.epochs,
         per_device_train_batch_size=cfg.batch_size,
         gradient_accumulation_steps=cfg.grad_accum_steps,
         learning_rate=cfg.learning_rate,
-        warmup_ratio=cfg.warmup_ratio,
+        warmup_steps=warmup_steps,
         lr_scheduler_type="cosine",
-        bf16=True,
+        bf16=use_bf16,
+        fp16=False,
+        completion_only_loss=True,
         gradient_checkpointing=True,
         max_length=cfg.max_seq_len,
-        logging_steps=5,
+        logging_steps=2,
         eval_strategy="epoch" if has_val else "no",
         save_strategy="epoch",
         seed=cfg.seed,
+        report_to="none",
     )
 
     trainer = SFTTrainer(
@@ -134,7 +169,6 @@ def main(argv: list[str] | None = None) -> int:
         processing_class=tokenizer,
         train_dataset=ds["train"],
         eval_dataset=ds.get("validation"),
-        peft_config=peft_cfg,
         args=sft_cfg,
     )
     trainer.train()

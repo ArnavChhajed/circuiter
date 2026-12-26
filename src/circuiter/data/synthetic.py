@@ -17,7 +17,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from circuiter.agent.explainer import explain_circuit_markdown
-from circuiter.agent.loop import SYSTEM_PROMPT
+from circuiter.agent.loop import COMPACT_SYSTEM_PROMPT, SYSTEM_PROMPT
 from circuiter.agent.sandbox import execute_builder_code
 from circuiter.checks.datasheet import run_datasheet_checks
 from circuiter.data.traces import VerifiedTraceRecord
@@ -198,6 +198,16 @@ SYNTHETIC_SEEDS: list[SyntheticSeedSpec] = [
 ]
 
 
+def get_all_synthetic_seeds(*, include_expanded: bool = True) -> list[SyntheticSeedSpec]:
+    """Return core synthetic seeds, optionally combined with the 50+ expanded multi-domain seeds."""
+    seeds = list(SYNTHETIC_SEEDS)
+    if include_expanded:
+        from circuiter.data.expanded_seeds import build_expanded_synthetic_seeds
+
+        seeds.extend(build_expanded_synthetic_seeds())
+    return seeds
+
+
 def _verify_ir_with_kicad_and_datasheet(
     ir: CircuitIR,
     work_dir: Path,
@@ -233,10 +243,11 @@ def generate_synthetic_dataset(
     *,
     out_sft_jsonl: Optional[str | Path] = None,
     seeds: Optional[list[SyntheticSeedSpec]] = None,
+    include_expanded: bool = False,
     require_kicad: bool = True,
 ) -> SyntheticGenerationReport:
     """Execute synthetic design/edit seeds, filter by 0 ERC / 0 DRC / 0 datasheet errors, and write JSONL."""
-    seed_list = list(seeds if seeds is not None else SYNTHETIC_SEEDS)
+    seed_list = list(seeds if seeds is not None else get_all_synthetic_seeds(include_expanded=include_expanded))
     trace_path = Path(out_trace_jsonl)
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     sft_path = Path(out_sft_jsonl) if out_sft_jsonl else None
@@ -302,14 +313,21 @@ def generate_synthetic_dataset(
                 )
                 trace_lines.append(rec.model_dump_json())
 
-                user_msg = (
-                    f"Edit the existing board:\n\nExisting CircuitIR JSON:\n{rec.before_ir_json}\n\nInstruction:\n{rec.prompt}"
-                    if rec.mode == "edit" and rec.before_ir_json
-                    else f"Design a new PCB:\n\n{rec.prompt}"
-                )
+                if rec.mode == "edit" and before_ir is not None:
+                    comp_summary = ", ".join(f"{c.ref}:{c.value}" for c in before_ir.components)
+                    net_summary = ", ".join(n.name for n in before_ir.nets)
+                    user_msg = (
+                        f"Edit the existing board (`existing_ir` is pre-loaded):\n"
+                        f"Project: {before_ir.project_name} ({before_ir.board.width_mm}x{before_ir.board.height_mm}mm)\n"
+                        f"Components: {comp_summary}\n"
+                        f"Nets: {net_summary}\n\n"
+                        f"Instruction:\n{rec.prompt}"
+                    )
+                else:
+                    user_msg = f"Design a new PCB:\n\n{rec.prompt}"
                 sft_obj: dict[str, Any] = {
                     "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "system", "content": COMPACT_SYSTEM_PROMPT},
                         {"role": "user", "content": user_msg},
                         {"role": "assistant", "content": f"```python\n{rec.builder_code.strip()}\n```"},
                     ],

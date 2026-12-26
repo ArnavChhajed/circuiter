@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("ir_json", type=Path, help="Path to .circuiter.json file")
 
     p_bench = sub.add_parser("benchmark", help="Run the 20-task or 50-task Circuiter hardware benchmark suite.")
-    p_bench.add_argument("--provider", default="demo", help="LLM provider: demo, auto, openai, anthropic, gemini")
+    p_bench.add_argument("--provider", default="demo", help="LLM provider: demo, auto, openai, anthropic, gemini, local_lora")
     p_bench.add_argument("--model", default=None, help="Optional model override")
     p_bench.add_argument("--suite", choices=["20", "50"], default="20", help="Benchmark suite size: 20 (default) or 50")
     p_bench.add_argument("--limit", type=int, default=None, help="Optional limit on number of tasks to run")
@@ -101,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     p_syn = sub.add_parser("generate-synthetic", help="Generate verified synthetic design & edit pairs (0 ERC / 0 DRC / 0 datasheet errors).")
     p_syn.add_argument("-o", "--out-traces", type=Path, required=True, help="Output verified trace JSONL path")
     p_syn.add_argument("--out-sft", type=Path, default=None, help="Optional output chat-SFT JSONL path")
+    p_syn.add_argument("--core-only", action="store_true", help="Only run the 8 fast core seeds instead of the full 68-board corpus")
 
     p_mine = sub.add_parser("mine-kicad", help="Mine permissive open-source KiCad repos (MIT/Apache/BSD/CERN-OHL) into verified SFT JSONL.")
     p_mine.add_argument("repos", nargs="+", type=Path, help="Local directories of open-source KiCad repositories")
@@ -109,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     p_lora = sub.add_parser("prepare-lora", help="Validate, deduplicate, and split SFT JSONL datasets with a reproducible LoRA config.")
     p_lora.add_argument("inputs", nargs="+", type=Path, help="One or more chat-SFT JSONL files")
     p_lora.add_argument("-o", "--out-dir", type=Path, required=True, help="Output directory for train.jsonl, val.jsonl, and lora_config.json")
-    p_lora.add_argument("--preset", default="qwen2.5-coder-14b", help="Model preset (qwen2.5-coder-14b, deepseek-coder-v2-lite-16b, qwen2.5-coder-7b, llama-3.1-8b)")
+    p_lora.add_argument("--preset", default="qwen2.5-coder-14b", help="Model preset (qwen2.5-coder-14b, deepseek-coder-v2-lite-16b, qwen2.5-coder-7b, qwen2.5-coder-7b-t4, qwen2.5-coder-3b-t4, llama-3.1-8b)")
     p_lora.add_argument("--val-ratio", type=float, default=0.1, help="Validation split ratio (default: 0.1)")
 
     p_serve = sub.add_parser("serve", help="Launch the Circuiter web studio (FastAPI + interactive PCB UI).")
@@ -319,7 +320,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "generate-synthetic":
         from circuiter.data import generate_synthetic_dataset
 
-        rep = generate_synthetic_dataset(args.out_traces, out_sft_jsonl=args.out_sft)
+        rep = generate_synthetic_dataset(
+            args.out_traces,
+            out_sft_jsonl=args.out_sft,
+            include_expanded=not args.core_only,
+        )
         print(rep.model_dump_json(indent=2))
         return 0 if rep.verified_kept > 0 else 1
 
