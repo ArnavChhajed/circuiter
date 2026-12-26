@@ -55,16 +55,23 @@ html, body {
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.22); }
 
+body {
+  display: flex;
+  flex-direction: column;
+}
+
 /* ================= TOPBAR ================= */
 .topbar {
-  height: 52px;
+  min-height: 52px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px;
+  padding: 6px 14px;
   background: var(--surface-1);
   border-bottom: 1px solid var(--border);
-  gap: 12px;
+  gap: 8px 12px;
+  flex-shrink: 0;
   z-index: 20;
 }
 
@@ -191,9 +198,11 @@ html, body {
 /* Export Bar & Buttons */
 .export-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .export-group {
@@ -268,7 +277,8 @@ html, body {
 .workspace {
   display: grid;
   grid-template-columns: 360px 1fr 375px;
-  height: calc(100vh - 52px);
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
 }
 
