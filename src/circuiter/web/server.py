@@ -1130,12 +1130,12 @@ def create_app(
                 "summary": _billing_summary_for_user(uid),
             }
         with _billing_lock:
-            if reservation is not None and reservation.get("reserved"):
-                use_trial = bool(reservation.get("use_free_trial"))
-            else:
-                st = db.get_user_billing_state(uid)
-                q = evaluate_quota(st, kind=kind)  # type: ignore[arg-type]
-                use_trial = bool(q.get("use_free_trial"))
+            st = db.get_user_billing_state(uid)
+            q = evaluate_quota(st, kind=kind)  # type: ignore[arg-type]
+            # Prefer an available free trial slot even if the request was originally reserved as paid
+            use_trial = bool(q.get("use_free_trial")) or bool(
+                reservation is not None and reservation.get("reserved") and reservation.get("use_free_trial")
+            )
             rec = db.record_usage_charge(
                 uid,
                 kind=kind,
@@ -2874,7 +2874,11 @@ def create_app(
                 _release_billing_quota(uid, reservation)
                 _CURRENT_USER_ID.reset(tok)
 
-        job = jobs.submit(user_id=uid, kind="design", fn=_worker, initial_message="Queued board design")
+        try:
+            job = jobs.submit(user_id=uid, kind="design", fn=_worker, initial_message="Queued board design")
+        except Exception:
+            _release_billing_quota(uid, reservation)
+            raise
         return {
             "job_id": job["job_id"],
             "status": job["status"],
@@ -2900,13 +2904,17 @@ def create_app(
                 _release_billing_quota(uid, reservation)
                 _CURRENT_USER_ID.reset(tok)
 
-        job = jobs.submit(
-            user_id=uid,
-            kind="edit",
-            board_id=board_id,
-            fn=_worker,
-            initial_message=f"Queued edit for {board_id}",
-        )
+        try:
+            job = jobs.submit(
+                user_id=uid,
+                kind="edit",
+                board_id=board_id,
+                fn=_worker,
+                initial_message=f"Queued edit for {board_id}",
+            )
+        except Exception:
+            _release_billing_quota(uid, reservation)
+            raise
         return {
             "job_id": job["job_id"],
             "status": job["status"],
@@ -2991,19 +2999,25 @@ def create_app(
                 raise
         try:
             resp = _get_mcp_server(uid).handle_jsonrpc(payload)
-            if billable_kind is not None and isinstance(resp, dict) and "error" not in resp:
+            result_obj = resp.get("result") if isinstance(resp, dict) else None
+            is_tool_error = isinstance(result_obj, dict) and bool(result_obj.get("isError"))
+            if billable_kind is not None and isinstance(resp, dict) and "error" not in resp and not is_tool_error:
                 args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
                 prompt_text = str(args.get("prompt") or args.get("instruction") or tool_name)
-                result_text = json.dumps(resp.get("result") or {})
+                sc = result_obj.get("structuredContent") if isinstance(result_obj, dict) else None
+                usage = sc.get("usage") if isinstance(sc, dict) and isinstance(sc.get("usage"), dict) else {}
                 _record_billing_usage(
                     uid,
                     kind=billable_kind,
-                    board_id=str(args.get("board_id") or "") or None,
+                    board_id=str((sc or {}).get("board_id") or args.get("board_id") or "") or None,
                     prompt_preview=prompt_text,
-                    input_tokens=estimate_text_tokens(prompt_text) + 1200,
-                    output_tokens=estimate_text_tokens(result_text),
-                    provider=str(args.get("provider") or "demo"),
-                    model=str(args.get("model") or ""),
+                    input_tokens=int(usage.get("input_tokens") or (estimate_text_tokens(prompt_text) + 1200)),
+                    output_tokens=int(usage.get("output_tokens") or 600),
+                    provider=str(usage.get("provider") or args.get("provider") or "demo"),
+                    model=str(usage.get("model") or args.get("model") or ""),
+                    attempts=int(usage.get("attempts") or 1),
+                    component_count=int(usage.get("component_count") or 0),
+                    layers=int(usage.get("layers") or 2),
                     reservation=reservation,
                 )
             if resp is None:

@@ -1340,25 +1340,34 @@ class DatabaseStore:
                             (max(0, int(total_tokens)), user_id),
                         )
                 else:
-                    cur.execute(
-                        self._sql("SELECT credit_balance_cents FROM users WHERE id = ?"),
-                        (user_id,),
-                    )
-                    bal_row = cur.fetchone()
-                    current_bal = int(bal_row["credit_balance_cents"]) if bal_row is not None else 0
-                    actual_charged_cents = min(max(0, current_bal), charged_cents)
-                    cur.execute(
-                        self._sql(
-                            """
-                            UPDATE users
-                            SET credit_balance_cents = credit_balance_cents - ?,
-                                total_tokens_used = total_tokens_used + ?,
-                                total_spent_cents = total_spent_cents + ?
-                            WHERE id = ?
-                            """
-                        ),
-                        (actual_charged_cents, max(0, int(total_tokens)), actual_charged_cents, user_id),
-                    )
+                    # Atomic compare-and-swap debit so concurrent app instances can never drive balance negative
+                    actual_charged_cents = 0
+                    for _ in range(8):
+                        cur.execute(
+                            self._sql("SELECT credit_balance_cents FROM users WHERE id = ?"),
+                            (user_id,),
+                        )
+                        bal_row = cur.fetchone()
+                        if bal_row is None:
+                            actual_charged_cents = 0
+                            break
+                        current_bal = int(bal_row["credit_balance_cents"])
+                        debit = min(max(0, current_bal), charged_cents)
+                        cur.execute(
+                            self._sql(
+                                """
+                                UPDATE users
+                                SET credit_balance_cents = credit_balance_cents - ?,
+                                    total_tokens_used = total_tokens_used + ?,
+                                    total_spent_cents = total_spent_cents + ?
+                                WHERE id = ? AND credit_balance_cents = ?
+                                """
+                            ),
+                            (debit, max(0, int(total_tokens)), debit, user_id, current_bal),
+                        )
+                        if cur.rowcount and cur.rowcount > 0:
+                            actual_charged_cents = debit
+                            break
                 cur.execute(
                     self._sql(
                         """
