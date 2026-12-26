@@ -2477,12 +2477,18 @@ function resetWorkspaceUI() {
     }
   });
 
-  // Pre-fill prompt input when launched from landing page (sessionStorage for custom drafts, ?prompt= for demo cards)
+  // Pre-fill prompt input when launched from landing page (sessionStorage / URL fragment for custom drafts, ?prompt= for demo cards)
   let pendingPrompt = "";
   try {
     pendingPrompt = sessionStorage.getItem("circuiter_pending_prompt") || "";
     if (pendingPrompt) sessionStorage.removeItem("circuiter_pending_prompt");
   } catch {}
+  if (!pendingPrompt && window.location.hash.startsWith("#prompt=")) {
+    try {
+      pendingPrompt = decodeURIComponent(window.location.hash.slice("#prompt=".length));
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+    } catch {}
+  }
   const urlPrompt = pendingPrompt || new URLSearchParams(window.location.search).get("prompt");
   if (urlPrompt && $("prompt-input")) {
     $("prompt-input").value = urlPrompt;

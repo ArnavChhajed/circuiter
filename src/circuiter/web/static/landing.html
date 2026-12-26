@@ -1004,13 +1004,19 @@ Authorization: Bearer <span class="c-gold">circ_...</span></pre>
       }
     }).catch(() => {});
 
-    // Launch Studio via sessionStorage so custom drafts never leak into URLs / HTTP access logs
+    // Launch Studio via sessionStorage (falling back to URL fragment, never sent to server) so custom drafts stay out of access logs
     const launchWithPrompt = (text) => {
       const trimmed = (text || "").trim();
-      try {
-        if (trimmed) sessionStorage.setItem("circuiter_pending_prompt", trimmed);
-      } catch {}
-      window.location.href = "/studio";
+      let stored = false;
+      if (trimmed) {
+        try {
+          sessionStorage.setItem("circuiter_pending_prompt", trimmed);
+          stored = true;
+        } catch {}
+      }
+      window.location.href = (trimmed && !stored)
+        ? "/studio#prompt=" + encodeURIComponent(trimmed)
+        : "/studio";
     };
     document.getElementById("hero-prompt-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
