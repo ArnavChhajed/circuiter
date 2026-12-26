@@ -315,6 +315,14 @@ class DemoProvider:
             matches = retrieve_verified_boards(request, mode="design", top_k=1)
             if matches and matches[0].score >= 2.0:
                 code = matches[0].example.builder_code.strip()
+                # Derive a request-specific project_name so distinct specialized designs don't collide in shared output dirs
+                req_slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:28] or "circuiter_board"
+                code = re.sub(
+                    r'(CircuitBuilder\(\s*(?:project_name\s*=\s*)?)"[^"]+"',
+                    rf'\1"{req_slug}"',
+                    code,
+                    count=1,
+                )
                 # Respect explicit negative mounting-hole instructions
                 neg_m = list(
                     re.finditer(
