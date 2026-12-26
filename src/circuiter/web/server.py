@@ -117,6 +117,13 @@ class RepositionRequest(BaseModel):
     auto_route: bool = Field(default=True)
 
 
+class AdviseRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    board_id: Optional[str] = Field(default=None)
+    provider: str = Field(default="demo")
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
 def _validate_board_id(board_id: str) -> str:
     if not _BOARD_ID_RE.fullmatch(board_id):
         raise HTTPException(status_code=400, detail="Invalid board_id format.")
@@ -442,6 +449,11 @@ def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
                         ref = str(ft[2])
                         break
 
+            comp_ir = ir_by_ref.get(ref)
+            pin_name_by_num = {
+                str(p.number): str(p.name)
+                for p in (comp_ir.pins if comp_ir else [])
+            }
             pads_out: list[dict[str, Any]] = []
             for pad in find_all(fp, "pad"):
                 if len(pad) < 4:
@@ -468,6 +480,7 @@ def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
                 pads_out.append(
                     {
                         "number": pnum,
+                        "pin_name": pin_name_by_num.get(pnum, ""),
                         "type": ptype,
                         "shape": pshape,
                         "x_mm": round(ax, 3),
@@ -480,12 +493,12 @@ def extract_pcb_geometry(pcb_path: Path, ir: CircuitIR) -> dict[str, Any]:
                     }
                 )
 
-            comp_ir = ir_by_ref.get(ref)
             components_out.append(
                 {
                     "ref": ref,
                     "name": comp_ir.name if comp_ir else ref,
                     "value": comp_ir.value if comp_ir else "",
+                    "category": comp_ir.category if comp_ir else "",
                     "footprint": comp_ir.footprint if comp_ir else "",
                     "x_mm": round(fx, 3),
                     "y_mm": round(fy, 3),
@@ -1672,6 +1685,30 @@ def create_app(
             fab_dir=fab_dir if fab_dir.exists() else None,
         )
         return rep.model_dump()
+
+    @app.post("/api/chat/advise")
+    def chat_advise(req: AdviseRequest) -> dict[str, Any]:
+        from circuiter.agent.advisor import AdvisorMessage, advise_circuit
+
+        current_ir: Optional[CircuitIR] = None
+        if req.board_id:
+            try:
+                st = _load_state(req.board_id)
+                current_ir = CircuitIR.model_validate(st["ir"])
+            except HTTPException:
+                current_ir = None
+        hist = [
+            AdvisorMessage(role=str(m.get("role", "user")), text=str(m.get("text", "")))
+            for m in req.history[-12:]
+            if isinstance(m, dict) and m.get("text")
+        ]
+        res = advise_circuit(
+            req.message,
+            history=hist,
+            current_ir=current_ir,
+            provider_name=req.provider,
+        )
+        return res.model_dump()
 
     @app.post("/api/boards/{board_id}/export-fab")
     def export_fab(board_id: str) -> dict[str, Any]:
