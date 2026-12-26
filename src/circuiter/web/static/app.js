@@ -500,7 +500,13 @@ async function runAdvisorChat(message) {
             optWrap.querySelectorAll(".adv-opt-btn").forEach((b) => b.classList.remove("selected"));
             btn.classList.add("selected");
             localSelections[q.id] = opt.value;
-            updatePreview();
+            if (!res.ready_to_build) {
+              // On safety refusal, clicking a safe alternative starts a clean safe Advisor turn
+              state.advisorHistory = [];
+              runAdvisorChat(`Design a safe low-voltage board with ${opt.value}`);
+              return;
+            }
+            updatePreview(true);
           });
           optWrap.appendChild(btn);
         }
@@ -509,50 +515,67 @@ async function runAdvisorChat(message) {
       msgEl.appendChild(qWrap);
     }
 
-    // Build / Apply CTA box
-    const buildBox = document.createElement("div");
-    buildBox.className = "adv-build-box";
-    const previewEl = document.createElement("div");
-    previewEl.className = "adv-build-preview";
-    const actionsEl = document.createElement("div");
-    actionsEl.className = "adv-build-actions";
-
-    const ctaBtn = document.createElement("button");
-    ctaBtn.type = "button";
-    ctaBtn.className = "btn btn-sm btn-emerald";
-    ctaBtn.textContent = res.mode === "edit" ? "Apply Recommended Edit" : "Build This Board";
-
-    const editPromptBtn = document.createElement("button");
-    editPromptBtn.type = "button";
-    editPromptBtn.className = "btn btn-xs btn-ghost";
-    editPromptBtn.textContent = "Edit Prompt";
-
+    // Build / Apply CTA box — only rendered when Advisor approves ready_to_build
     let currentPrompt = res.suggested_prompt || message;
-    const updatePreview = () => {
-      currentPrompt = buildSynthesizedPrompt(message, res.questions, localSelections) || res.suggested_prompt || message;
-      previewEl.innerHTML = `<strong>Ready spec:</strong> ${escapeHtml(currentPrompt)}`;
-    };
-    updatePreview();
+    const baseSpec =
+      res.mode === "edit"
+        ? message
+        : state.advisorHistory
+            .filter((m) => m.role === "user")
+            .map((m) => m.text.trim())
+            .filter(Boolean)
+            .join(". ");
 
-    ctaBtn.addEventListener("click", () => {
-      if (res.mode === "edit" && state.board) {
-        runEdit(currentPrompt);
-      } else {
-        runDesign(currentPrompt);
-      }
-    });
-    editPromptBtn.addEventListener("click", () => {
-      state.chatMode = "build";
-      updateChatModeUI();
-      $("prompt-input").value = currentPrompt;
-      $("prompt-input").focus();
-    });
+    let updatePreview = () => {};
+    if (res.ready_to_build) {
+      const buildBox = document.createElement("div");
+      buildBox.className = "adv-build-box";
+      const previewEl = document.createElement("div");
+      previewEl.className = "adv-build-preview";
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "adv-build-actions";
 
-    actionsEl.appendChild(ctaBtn);
-    actionsEl.appendChild(editPromptBtn);
-    buildBox.appendChild(previewEl);
-    buildBox.appendChild(actionsEl);
-    msgEl.appendChild(buildBox);
+      const ctaBtn = document.createElement("button");
+      ctaBtn.type = "button";
+      ctaBtn.className = "btn btn-sm btn-emerald";
+      ctaBtn.textContent = res.mode === "edit" ? "Apply Recommended Edit" : "Build This Board";
+
+      const editPromptBtn = document.createElement("button");
+      editPromptBtn.type = "button";
+      editPromptBtn.className = "btn btn-xs btn-ghost";
+      editPromptBtn.textContent = "Edit Prompt";
+
+      updatePreview = (userChangedSelection = false) => {
+        if (!userChangedSelection && res.suggested_prompt) {
+          currentPrompt = res.suggested_prompt;
+        } else {
+          currentPrompt = buildSynthesizedPrompt(baseSpec || message, res.questions, localSelections) || res.suggested_prompt || message;
+        }
+        previewEl.innerHTML = `<strong>Ready spec:</strong> ${escapeHtml(currentPrompt)}`;
+      };
+      updatePreview(false);
+
+      ctaBtn.addEventListener("click", () => {
+        if (res.mode === "edit" && state.board) {
+          // Always stage Advisor recommended edits so the user can review & accept/reject the Hardware Diff
+          runEdit(currentPrompt, { forceStaged: true });
+        } else {
+          runDesign(currentPrompt);
+        }
+      });
+      editPromptBtn.addEventListener("click", () => {
+        state.chatMode = "build";
+        updateChatModeUI();
+        $("prompt-input").value = currentPrompt;
+        $("prompt-input").focus();
+      });
+
+      actionsEl.appendChild(ctaBtn);
+      actionsEl.appendChild(editPromptBtn);
+      buildBox.appendChild(previewEl);
+      buildBox.appendChild(actionsEl);
+      msgEl.appendChild(buildBox);
+    }
 
     $("chat-feed").scrollTop = $("chat-feed").scrollHeight;
   } catch (err) {
@@ -1445,7 +1468,7 @@ async function runDesign(prompt) {
   }
 }
 
-async function runEdit(instruction) {
+async function runEdit(instruction, { forceStaged = false } = {}) {
   if (!state.board) return runDesign(instruction);
   setBusy(true);
   try {
@@ -1454,7 +1477,7 @@ async function runEdit(instruction) {
       provider: $("provider-select").value,
       auto_route: $("opt-route").checked,
       opt_in_traces: $("opt-traces").checked,
-      staged: $("opt-stage") ? $("opt-stage").checked : false,
+      staged: forceStaged || ($("opt-stage") ? $("opt-stage").checked : false),
     });
     loadBoard(payload);
     switchInspectorTab("diff");
