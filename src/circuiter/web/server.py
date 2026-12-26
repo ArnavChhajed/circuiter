@@ -1092,22 +1092,18 @@ def create_app(
 
     def _require_admin_user(request: Request) -> dict[str, Any]:
         user = getattr(request.state, "user", None)
-        if not user:
-            raise HTTPException(status_code=403, detail="Admin access required.")
-        if user.get("is_admin"):
-            return user
-        if not auth_required and user.get("id") == LOCAL_USER_ID:
-            return user
-        raise HTTPException(status_code=403, detail="Owner/admin access required to view analytics.")
+        if not user or not user.get("is_admin"):
+            raise HTTPException(status_code=403, detail="Owner/admin access required to view analytics.")
+        return user
 
     def _user_memory_context(uid: str) -> str:
         return format_memory_context(db.list_user_memories(uid))
 
     def _user_self_improve_opt_in(uid: str) -> bool:
         if uid == LOCAL_USER_ID:
-            return True
+            return False
         u = db.get_user(uid)
-        return bool(u.get("self_improve_opt_in", True)) if u else True
+        return bool(u.get("self_improve_opt_in", False)) if u else False
 
     def _learn_from_prompt(
         uid: str,
@@ -1126,6 +1122,8 @@ def create_app(
         succeeded: bool = True,
         erc_errors: int = 0,
         drc_errors: int = 0,
+        erc_checked: bool = False,
+        drc_checked: bool = False,
         datasheet_errors: int = 0,
         datasheet_warnings: int = 0,
     ) -> dict[str, Any]:
@@ -1171,6 +1169,8 @@ def create_app(
                 attempts_used=attempts_used,
                 erc_errors=erc_errors,
                 drc_errors=drc_errors,
+                erc_checked=erc_checked,
+                drc_checked=drc_checked,
                 datasheet_errors=datasheet_errors,
                 datasheet_warnings=datasheet_warnings,
                 opt_in=_user_self_improve_opt_in(uid),
@@ -1390,6 +1390,8 @@ def create_app(
             succeeded=True,
             erc_errors=erc_errs,
             drc_errors=drc_errs,
+            erc_checked=state.get("erc") is not None,
+            drc_checked=state.get("drc") is not None,
             datasheet_errors=ds_errs,
             datasheet_warnings=ds_warns,
         )
@@ -1668,6 +1670,10 @@ def create_app(
                     "next_version": next_ver,
                     "instruction": req.instruction,
                     "provider": res.provider,
+                    "model": req.model or "",
+                    "thread_id": req.thread_id,
+                    "before_ir": before_ir.model_dump(),
+                    "attempts_used": len(res.attempts) or 1,
                     "ir": res.ir.model_dump(),
                     "pcb_geometry": extract_pcb_geometry(rev_pcb_path, res.ir),
                     "erc": _serialize_verif(res.erc),
@@ -1752,6 +1758,8 @@ def create_app(
                 succeeded=True,
                 erc_errors=erc_errs,
                 drc_errors=drc_errs,
+                erc_checked=state.get("erc") is not None,
+                drc_checked=state.get("drc") is not None,
                 datasheet_errors=ds_errs,
                 datasheet_warnings=ds_warns,
             )
@@ -1825,7 +1833,47 @@ def create_app(
             }
             _save_snapshot(board_id, state, f"Accepted diff: {instr[:50]}")
             _save_state(board_id, state)
-            return _build_board_payload(board_id, state)
+            uid = _active_user_id()
+            erc_errs = int((state.get("erc") or {}).get("error_count") or 0)
+            drc_errs = int((state.get("drc") or {}).get("error_count") or 0)
+            ds_errs = int((state.get("datasheet_report") or {}).get("error_count") or 0)
+            ds_warns = int((state.get("datasheet_report") or {}).get("warning_count") or 0)
+            pending_thread_id = pending.get("thread_id")
+            learn = _learn_from_prompt(
+                uid,
+                instr,
+                kind="edit",
+                provider=str(pending.get("provider") or prev_state.get("provider") or "demo"),
+                model=str(pending.get("model") or ""),
+                thread_id=pending_thread_id,
+                board_id=board_id,
+                ir=state["ir"],
+                before_ir=pending.get("before_ir") or prev_state.get("ir"),
+                code=state["builder_code"],
+                explanation_md=state["explanation_md"],
+                attempts_used=int(pending.get("attempts_used") or 1),
+                succeeded=True,
+                erc_errors=erc_errs,
+                drc_errors=drc_errs,
+                erc_checked=state.get("erc") is not None,
+                drc_checked=state.get("drc") is not None,
+                datasheet_errors=ds_errs,
+                datasheet_warnings=ds_warns,
+            )
+            if pending_thread_id:
+                db.add_chat_message(uid, pending_thread_id, "user", instr, board_id=board_id, meta={"mode": "edit"})
+                db.add_chat_message(
+                    uid,
+                    pending_thread_id,
+                    "assistant",
+                    history[-1]["text"],
+                    board_id=board_id,
+                    meta={"mode": "edit", "board_id": board_id},
+                )
+            payload = _build_board_payload(board_id, state)
+            payload["learned_memories"] = learn["learned_memories"]
+            payload["self_improved"] = learn["self_improved"]
+            return payload
 
     @app.post("/api/boards/{board_id}/diff/reject")
     def reject_pending_diff(board_id: str) -> dict[str, Any]:
@@ -2144,6 +2192,7 @@ def create_app(
                 board_id=req.board_id,
                 meta={
                     "mode": "advisor",
+                    "advisor_mode": out.get("mode", "design"),
                     "questions": out.get("questions", []),
                     "suggested_prompt": out.get("suggested_prompt", ""),
                     "ready_to_build": out.get("ready_to_build", True),
@@ -2344,6 +2393,8 @@ def create_app(
                     succeeded=True,
                     erc_errors=erc_errs,
                     drc_errors=drc_errs,
+                    erc_checked=state.get("erc") is not None,
+                    drc_checked=state.get("drc") is not None,
                     datasheet_errors=ds_errs,
                     datasheet_warnings=ds_warns,
                 )
