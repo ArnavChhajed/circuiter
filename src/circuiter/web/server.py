@@ -1130,12 +1130,17 @@ def create_app(
                 "summary": _billing_summary_for_user(uid),
             }
         with _billing_lock:
-            st = db.get_user_billing_state(uid)
-            q = evaluate_quota(st, kind=kind)  # type: ignore[arg-type]
-            # Prefer an available free trial slot even if the request was originally reserved as paid
-            use_trial = bool(q.get("use_free_trial")) or bool(
-                reservation is not None and reservation.get("reserved") and reservation.get("use_free_trial")
-            )
+            if reservation is not None and reservation.get("reserved") and reservation.get("use_free_trial"):
+                use_trial = True
+            else:
+                st = db.get_user_billing_state(uid)
+                eff = {
+                    **st,
+                    "trial_builds_used": int(st["trial_builds_used"]) + _inflight_trial_builds.get(uid, 0),
+                    "trial_advisor_used": int(st["trial_advisor_used"]) + _inflight_trial_advisor.get(uid, 0),
+                }
+                q = evaluate_quota(eff, kind=kind)  # type: ignore[arg-type]
+                use_trial = bool(q.get("use_free_trial"))
             rec = db.record_usage_charge(
                 uid,
                 kind=kind,
