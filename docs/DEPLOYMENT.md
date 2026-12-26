@@ -46,3 +46,17 @@ fly deploy
    Authorization: Bearer circ_<your-key>
    ```
 3. In hosted mode (`CIRCUITER_REQUIRE_AUTH=1`), every user gets an isolated workspace and server-side filesystem `import_kicad` is disabled (use `POST /api/boards/upload-zip` in Studio instead).
+
+## 6. Google Sign-In, Owner Analytics & Self-Improvement
+
+To require users to sign in with Google before using Studio and unlock the Owner Analytics Dashboard:
+
+1. Create an **OAuth 2.0 Web Client** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) and add the authorized redirect URI:
+   ```text
+   https://<your-domain>/api/auth/google/callback
+   ```
+2. Set these environment variables on your host (Fly.io, Render, Railway, or Docker):
+   - `CIRCUITER_REQUIRE_AUTH=1` — enforces mandatory sign-in gate before using Studio.
+   - `GOOGLE_CLIENT_ID=...` and `GOOGLE_CLIENT_SECRET=...` — enables **Continue with Google**.
+   - `GOOGLE_REDIRECT_URI=https://<your-domain>/api/auth/google/callback` — optional override (auto-detected from request host + `X-Forwarded-Proto`).
+   - `CIRCUITER_ADMIN_EMAILS=you@example.com` — comma-separated owner email(s) that can view **Analytics** (`GET /api/admin/analytics`) and export KiCad-verified opt-in self-improvement traces (`POST /api/admin/self-improve/export-sft`) for periodic LoRA retraining.

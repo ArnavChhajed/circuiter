@@ -6,10 +6,12 @@ import datetime as _dt
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import sqlite3
 import threading
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any, Optional
 
@@ -57,6 +59,12 @@ _SCHEMA_SQL = [
         email TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         display_name TEXT NOT NULL,
+        auth_provider TEXT NOT NULL DEFAULT 'password',
+        google_sub TEXT,
+        avatar_url TEXT,
+        is_admin INTEGER NOT NULL DEFAULT 0,
+        self_improve_opt_in INTEGER NOT NULL DEFAULT 0,
+        last_login_at TEXT,
         created_at TEXT NOT NULL
     )
     """,
@@ -116,10 +124,82 @@ _SCHEMA_SQL = [
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS chat_threads (
+        thread_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        board_id TEXT,
+        title TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'advisor',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        meta_json TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_memories (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        category TEXT NOT NULL,
+        mem_key TEXT NOT NULL,
+        mem_value TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'auto',
+        confidence REAL NOT NULL DEFAULT 0.8,
+        updated_at TEXT NOT NULL,
+        UNIQUE(user_id, mem_key)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS prompt_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        thread_id TEXT,
+        board_id TEXT,
+        kind TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        provider TEXT NOT NULL DEFAULT 'demo',
+        model TEXT NOT NULL DEFAULT '',
+        succeeded INTEGER NOT NULL DEFAULT 1,
+        erc_errors INTEGER NOT NULL DEFAULT 0,
+        drc_errors INTEGER NOT NULL DEFAULT 0,
+        component_count INTEGER NOT NULL DEFAULT 0,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_boards_user_updated ON boards (user_id, updated_at)",
     "CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs (user_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_job_events_job_id ON job_events (job_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_chat_threads_user_updated ON chat_threads (user_id, updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages (thread_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_user_memories_user ON user_memories (user_id, updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_prompt_events_created ON prompt_events (created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_prompt_events_user ON prompt_events (user_id, created_at)",
 ]
+
+_USER_MIGRATION_COLUMNS = [
+    ("auth_provider", "TEXT NOT NULL DEFAULT 'password'"),
+    ("google_sub", "TEXT"),
+    ("avatar_url", "TEXT"),
+    ("is_admin", "INTEGER NOT NULL DEFAULT 0"),
+    ("self_improve_opt_in", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_login_at", "TEXT"),
+]
+
+
+def _is_admin_email(email: str) -> bool:
+    raw = os.environ.get("CIRCUITER_ADMIN_EMAILS", "")
+    admins = {e.strip().lower() for e in raw.split(",") if e.strip()}
+    return email.strip().lower() in admins
 
 
 class DatabaseStore:
@@ -202,10 +282,44 @@ class DatabaseStore:
                 for stmt in _SCHEMA_SQL:
                     cur.execute(self._sql(stmt))
                 conn.commit()
+                # Additive migrations for databases created before Google OAuth / admin columns existed
+                if self._is_postgres:
+                    cur.execute(
+                        "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'"
+                    )
+                    existing_cols = {str(r["column_name"]) for r in cur.fetchall()}
+                else:
+                    cur.execute("PRAGMA table_info(users)")
+                    existing_cols = {str(r[1]) for r in cur.fetchall()}
+                for col, ddl in _USER_MIGRATION_COLUMNS:
+                    if col not in existing_cols:
+                        cur.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+                conn.commit()
             finally:
                 conn.close()
 
     # ── Users & Sessions ────────────────────────────────────────────────────
+
+    _USER_SELECT = (
+        "u.id, u.email, u.display_name, u.created_at, u.auth_provider, u.avatar_url, "
+        "u.is_admin, u.self_improve_opt_in, u.last_login_at"
+    )
+
+    @staticmethod
+    def _public_user(row: dict[str, Any]) -> dict[str, Any]:
+        email = str(row.get("email") or "")
+        auth_provider = str(row.get("auth_provider") or "password")
+        return {
+            "id": row["id"],
+            "email": email,
+            "display_name": row.get("display_name") or "",
+            "created_at": row.get("created_at") or "",
+            "auth_provider": auth_provider,
+            "avatar_url": row.get("avatar_url"),
+            "is_admin": auth_provider == "google" and _is_admin_email(email),
+            "self_improve_opt_in": bool(row.get("self_improve_opt_in", 0)),
+            "last_login_at": row.get("last_login_at"),
+        }
 
     def create_user(self, email: str, password: str, display_name: Optional[str] = None) -> dict[str, Any]:
         norm_email = email.strip().lower()
@@ -219,19 +333,103 @@ class DatabaseStore:
         user_id = f"usr_{uuid.uuid4().hex[:12]}"
         name = (display_name or norm_email.split("@", 1)[0]).strip()[:80] or "User"
         now = _utc_now()
+        # Public password signups have unverified emails and never receive owner/admin privileges.
         self._execute(
-            "INSERT INTO users (id, email, password_hash, display_name, created_at) VALUES (?, ?, ?, ?, ?)",
-            (user_id, norm_email, hash_password(password), name, now),
+            "INSERT INTO users (id, email, password_hash, display_name, auth_provider, is_admin, self_improve_opt_in, last_login_at, created_at) "
+            "VALUES (?, ?, ?, ?, 'password', 0, 0, ?, ?)",
+            (user_id, norm_email, hash_password(password), name, now, now),
         )
-        return {"id": user_id, "email": norm_email, "display_name": name, "created_at": now}
+        return self.get_user(user_id) or {"id": user_id, "email": norm_email, "display_name": name, "created_at": now}
+
+    def upsert_google_user(
+        self,
+        *,
+        google_sub: str,
+        email: str,
+        display_name: Optional[str] = None,
+        avatar_url: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Create or link a user from a verified Google OpenID Connect identity."""
+        norm_email = email.strip().lower()
+        if not google_sub or not norm_email or "@" not in norm_email:
+            raise ValueError("Google account is missing a verified email address.")
+        now = _utc_now()
+        name = (display_name or norm_email.split("@", 1)[0]).strip()[:80] or "User"
+        row = self._execute(
+            "SELECT id, google_sub, auth_provider FROM users WHERE google_sub = ?",
+            (google_sub,),
+            fetch="one",
+        )
+        matched_by_email_only = False
+        if row is None:
+            row = self._execute(
+                "SELECT id, google_sub, auth_provider FROM users WHERE email = ?",
+                (norm_email,),
+                fetch="one",
+            )
+            if row is not None:
+                matched_by_email_only = True
+        if row is not None:
+            user_id = row["id"]
+            if matched_by_email_only and row.get("auth_provider") != "google":
+                # Replace any unverified password credential and revoke prior sessions/API keys
+                # so an earlier unverified registrant cannot retain access to the Google account.
+                self._execute(
+                    "UPDATE users SET google_sub = ?, auth_provider = 'google', password_hash = ?, "
+                    "avatar_url = ?, display_name = ?, is_admin = ?, self_improve_opt_in = 0, last_login_at = ? WHERE id = ?",
+                    (
+                        google_sub,
+                        hash_password(secrets.token_urlsafe(32)),
+                        avatar_url,
+                        name,
+                        int(_is_admin_email(norm_email)),
+                        now,
+                        user_id,
+                    ),
+                )
+                self._execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                self._execute("DELETE FROM api_keys WHERE user_id = ?", (user_id,))
+            else:
+                self._execute(
+                    "UPDATE users SET google_sub = ?, auth_provider = 'google', avatar_url = ?, display_name = ?, "
+                    "is_admin = ?, last_login_at = ? WHERE id = ?",
+                    (google_sub, avatar_url, name, int(_is_admin_email(norm_email)), now, user_id),
+                )
+        else:
+            user_id = f"usr_{uuid.uuid4().hex[:12]}"
+            # Google users never log in with a password; store an unusable random hash.
+            self._execute(
+                "INSERT INTO users (id, email, password_hash, display_name, auth_provider, google_sub, avatar_url, "
+                "is_admin, self_improve_opt_in, last_login_at, created_at) VALUES (?, ?, ?, ?, 'google', ?, ?, ?, 0, ?, ?)",
+                (
+                    user_id,
+                    norm_email,
+                    hash_password(secrets.token_urlsafe(32)),
+                    name,
+                    google_sub,
+                    avatar_url,
+                    int(_is_admin_email(norm_email)),
+                    now,
+                    now,
+                ),
+            )
+        user = self.get_user(user_id)
+        assert user is not None
+        return user
+
+    def touch_login(self, user_id: str) -> None:
+        self._execute("UPDATE users SET last_login_at = ? WHERE id = ?", (_utc_now(), user_id))
+
+    def set_self_improve_opt_in(self, user_id: str, opt_in: bool) -> None:
+        self._execute("UPDATE users SET self_improve_opt_in = ? WHERE id = ?", (int(bool(opt_in)), user_id))
 
     def get_user(self, user_id: str) -> Optional[dict[str, Any]]:
         row = self._execute(
-            "SELECT id, email, display_name, created_at FROM users WHERE id = ?",
+            f"SELECT {self._USER_SELECT} FROM users u WHERE u.id = ?",
             (user_id,),
             fetch="one",
         )
-        return row
+        return self._public_user(row) if row else None
 
     def get_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
         return self._execute(
@@ -244,12 +442,8 @@ class DatabaseStore:
         row = self.get_user_by_email(email)
         if row is None or not verify_password(password, row["password_hash"]):
             return None
-        return {
-            "id": row["id"],
-            "email": row["email"],
-            "display_name": row["display_name"],
-            "created_at": row["created_at"],
-        }
+        self.touch_login(row["id"])
+        return self.get_user(row["id"])
 
     def create_session(self, user_id: str, *, ttl_hours: int = 24 * 14) -> tuple[str, str]:
         token = f"ses_{secrets.token_urlsafe(32)}"
@@ -264,7 +458,7 @@ class DatabaseStore:
     def get_user_by_session(self, token: str) -> Optional[dict[str, Any]]:
         row = self._execute(
             """
-            SELECT u.id, u.email, u.display_name, u.created_at, s.expires_at
+            SELECT """ + self._USER_SELECT + """, s.expires_at
             FROM sessions s JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ?
             """,
@@ -276,12 +470,7 @@ class DatabaseStore:
         if row["expires_at"] < _utc_now():
             self.revoke_session(token)
             return None
-        return {
-            "id": row["id"],
-            "email": row["email"],
-            "display_name": row["display_name"],
-            "created_at": row["created_at"],
-        }
+        return self._public_user(row)
 
     def revoke_session(self, token: str) -> None:
         self._execute("DELETE FROM sessions WHERE token_hash = ?", (_sha256(token),))
@@ -337,8 +526,8 @@ class DatabaseStore:
 
     def get_user_by_api_key(self, api_key: str) -> Optional[dict[str, Any]]:
         row = self._execute(
-            """
-            SELECT u.id, u.email, u.display_name, u.created_at, k.id AS key_id
+            f"""
+            SELECT {self._USER_SELECT}, k.id AS key_id
             FROM api_keys k JOIN users u ON u.id = k.user_id
             WHERE k.key_hash = ? AND k.revoked_at IS NULL
             """,
@@ -348,12 +537,7 @@ class DatabaseStore:
         if row is None:
             return None
         self._execute("UPDATE api_keys SET last_used_at = ? WHERE id = ?", (_utc_now(), row["key_id"]))
-        return {
-            "id": row["id"],
-            "email": row["email"],
-            "display_name": row["display_name"],
-            "created_at": row["created_at"],
-        }
+        return self._public_user(row)
 
     # ── Boards (Per-User Workspace Index & State Persistence) ───────────────
 
@@ -611,3 +795,409 @@ class DatabaseStore:
             }
             for r in rows
         ]
+
+    # ── Saved Chat Threads & Messages ───────────────────────────────────────
+
+    def create_chat_thread(
+        self,
+        user_id: str,
+        *,
+        title: str = "New PCB Chat",
+        mode: str = "advisor",
+        board_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        thread_id = f"cht_{uuid.uuid4().hex[:12]}"
+        clean_title = (title.strip() or "New PCB Chat")[:120]
+        clean_mode = mode if mode in {"advisor", "build"} else "advisor"
+        now = _utc_now()
+        self._execute(
+            """
+            INSERT INTO chat_threads (thread_id, user_id, board_id, title, mode, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (thread_id, user_id, board_id, clean_title, clean_mode, now, now),
+        )
+        return {
+            "thread_id": thread_id,
+            "user_id": user_id,
+            "board_id": board_id,
+            "title": clean_title,
+            "mode": clean_mode,
+            "created_at": now,
+            "updated_at": now,
+            "message_count": 0,
+            "messages": [],
+        }
+
+    def list_chat_threads(self, user_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._execute(
+            """
+            SELECT t.thread_id, t.user_id, t.board_id, t.title, t.mode, t.created_at, t.updated_at,
+                   (SELECT COUNT(*) FROM chat_messages m WHERE m.thread_id = t.thread_id) AS message_count,
+                   (SELECT m.content FROM chat_messages m WHERE m.thread_id = t.thread_id ORDER BY m.id DESC LIMIT 1) AS last_message
+            FROM chat_threads t
+            WHERE t.user_id = ?
+            ORDER BY t.updated_at DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+            fetch="all",
+        )
+        for r in rows:
+            last_msg = r.get("last_message") or ""
+            r["preview"] = (last_msg[:110] + "...") if len(last_msg) > 110 else last_msg
+            r.pop("last_message", None)
+        return rows
+
+    def get_chat_thread(self, user_id: str, thread_id: str) -> Optional[dict[str, Any]]:
+        thread = self._execute(
+            """
+            SELECT thread_id, user_id, board_id, title, mode, created_at, updated_at
+            FROM chat_threads
+            WHERE thread_id = ? AND user_id = ?
+            """,
+            (thread_id, user_id),
+            fetch="one",
+        )
+        if thread is None:
+            return None
+        msgs = self._execute(
+            """
+            SELECT id, thread_id, role, content, meta_json, created_at
+            FROM chat_messages
+            WHERE thread_id = ?
+            ORDER BY id ASC
+            """,
+            (thread_id,),
+            fetch="all",
+        )
+        thread["messages"] = [
+            {
+                "id": m["id"],
+                "role": m["role"],
+                "content": m["content"],
+                "meta": json.loads(m["meta_json"]) if m.get("meta_json") else None,
+                "created_at": m["created_at"],
+            }
+            for m in msgs
+        ]
+        thread["message_count"] = len(thread["messages"])
+        return thread
+
+    def update_chat_thread(
+        self,
+        user_id: str,
+        thread_id: str,
+        *,
+        title: Optional[str] = None,
+        board_id: Optional[str] = None,
+        mode: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        cur = self.get_chat_thread(user_id, thread_id)
+        if cur is None:
+            return None
+        new_title = (title.strip()[:120] if title is not None and title.strip() else cur["title"])
+        new_bid = board_id if board_id is not None else cur["board_id"]
+        new_mode = mode if mode in {"advisor", "build"} else cur["mode"]
+        now = _utc_now()
+        self._execute(
+            "UPDATE chat_threads SET title = ?, board_id = ?, mode = ?, updated_at = ? WHERE thread_id = ? AND user_id = ?",
+            (new_title, new_bid, new_mode, now, thread_id, user_id),
+        )
+        return self.get_chat_thread(user_id, thread_id)
+
+    def delete_chat_thread(self, user_id: str, thread_id: str) -> bool:
+        existing = self._execute(
+            "SELECT thread_id FROM chat_threads WHERE thread_id = ? AND user_id = ?",
+            (thread_id, user_id),
+            fetch="one",
+        )
+        if existing is None:
+            return False
+        self._execute("DELETE FROM chat_messages WHERE thread_id = ?", (thread_id,))
+        self._execute("DELETE FROM chat_threads WHERE thread_id = ? AND user_id = ?", (thread_id, user_id))
+        return True
+
+    def add_chat_message(
+        self,
+        user_id: str,
+        thread_id: str,
+        role: str,
+        content: str,
+        *,
+        meta: Optional[dict[str, Any]] = None,
+        board_id: Optional[str] = None,
+        auto_title_from_first_user: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        thread = self._execute(
+            "SELECT thread_id, title, board_id FROM chat_threads WHERE thread_id = ? AND user_id = ?",
+            (thread_id, user_id),
+            fetch="one",
+        )
+        if thread is None:
+            return None
+        now = _utc_now()
+        clean_role = role if role in {"user", "assistant", "system"} else "user"
+        meta_json = json.dumps(meta) if meta is not None else None
+        msg_id = self._execute(
+            "INSERT INTO chat_messages (thread_id, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?)",
+            (thread_id, clean_role, content, meta_json, now),
+        )
+        new_title = thread["title"]
+        if auto_title_from_first_user and clean_role == "user" and thread["title"] in {"New PCB Chat", "Untitled Chat", ""}:
+            snippet = " ".join(content.strip().split())
+            if snippet:
+                new_title = (snippet[:54] + "...") if len(snippet) > 54 else snippet
+        new_bid = board_id if board_id is not None else thread["board_id"]
+        self._execute(
+            "UPDATE chat_threads SET title = ?, board_id = ?, updated_at = ? WHERE thread_id = ?",
+            (new_title, new_bid, now, thread_id),
+        )
+        return {
+            "id": msg_id,
+            "thread_id": thread_id,
+            "role": clean_role,
+            "content": content,
+            "meta": meta,
+            "created_at": now,
+        }
+
+    # ── Per-User Hardware Memory ────────────────────────────────────────────
+
+    def upsert_user_memory(
+        self,
+        user_id: str,
+        *,
+        category: str,
+        key: str,
+        value: str,
+        source: str = "auto",
+        confidence: float = 0.8,
+    ) -> dict[str, Any]:
+        clean_cat = (category.strip().lower() or "preference")[:32]
+        clean_key = (key.strip().lower().replace(" ", "_"))[:64]
+        clean_val = value.strip()[:240]
+        if not clean_key or not clean_val:
+            raise ValueError("Memory key and value are required.")
+        now = _utc_now()
+        existing = self._execute(
+            "SELECT id, source, confidence FROM user_memories WHERE user_id = ? AND mem_key = ?",
+            (user_id, clean_key),
+            fetch="one",
+        )
+        if existing is not None:
+            # Manual user edits should not be overwritten by weaker auto-extracted guesses
+            if existing["source"] == "manual" and source != "manual":
+                return self._execute(
+                    "SELECT id, user_id, category, mem_key AS key, mem_value AS value, source, confidence, updated_at "
+                    "FROM user_memories WHERE id = ?",
+                    (existing["id"],),
+                    fetch="one",
+                )
+            new_conf = max(float(existing["confidence"]), float(confidence)) if source == "auto" else 1.0
+            self._execute(
+                "UPDATE user_memories SET category = ?, mem_value = ?, source = ?, confidence = ?, updated_at = ? WHERE id = ?",
+                (clean_cat, clean_val, source, new_conf, now, existing["id"]),
+            )
+            mem_id = existing["id"]
+        else:
+            mem_id = f"mem_{uuid.uuid4().hex[:12]}"
+            self._execute(
+                """
+                INSERT INTO user_memories (id, user_id, category, mem_key, mem_value, source, confidence, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (mem_id, user_id, clean_cat, clean_key, clean_val, source, float(confidence), now),
+            )
+        return {
+            "id": mem_id,
+            "user_id": user_id,
+            "category": clean_cat,
+            "key": clean_key,
+            "value": clean_val,
+            "source": source,
+            "confidence": float(confidence),
+            "updated_at": now,
+        }
+
+    def list_user_memories(self, user_id: str) -> list[dict[str, Any]]:
+        return self._execute(
+            """
+            SELECT id, user_id, category, mem_key AS key, mem_value AS value, source, confidence, updated_at
+            FROM user_memories
+            WHERE user_id = ?
+            ORDER BY CASE WHEN source = 'manual' THEN 0 ELSE 1 END, updated_at DESC
+            """,
+            (user_id,),
+            fetch="all",
+        )
+
+    def delete_user_memory(self, user_id: str, memory_id: str) -> bool:
+        existing = self._execute(
+            "SELECT id FROM user_memories WHERE id = ? AND user_id = ?",
+            (memory_id, user_id),
+            fetch="one",
+        )
+        if existing is None:
+            return False
+        self._execute("DELETE FROM user_memories WHERE id = ? AND user_id = ?", (memory_id, user_id))
+        return True
+
+    def clear_user_memories(self, user_id: str) -> int:
+        rows = self._execute("SELECT COUNT(*) AS cnt FROM user_memories WHERE user_id = ?", (user_id,), fetch="one")
+        self._execute("DELETE FROM user_memories WHERE user_id = ?", (user_id,))
+        return int(rows["cnt"]) if rows else 0
+
+    # ── Prompt Telemetry & Owner Analytics ──────────────────────────────────
+
+    def log_prompt_event(
+        self,
+        *,
+        user_id: str,
+        kind: str,
+        prompt: str,
+        provider: str = "demo",
+        model: str = "",
+        thread_id: Optional[str] = None,
+        board_id: Optional[str] = None,
+        succeeded: bool = True,
+        erc_errors: int = 0,
+        drc_errors: int = 0,
+        component_count: int = 0,
+        tags: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        clean_tags = [str(t)[:40] for t in (tags or [])][:12]
+        eid = self._execute(
+            """
+            INSERT INTO prompt_events (
+                user_id, thread_id, board_id, kind, prompt, provider, model,
+                succeeded, erc_errors, drc_errors, component_count, tags_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                thread_id,
+                board_id,
+                kind[:24],
+                prompt[:4000],
+                provider[:40],
+                model[:80],
+                int(bool(succeeded)),
+                int(erc_errors),
+                int(drc_errors),
+                int(component_count),
+                json.dumps(clean_tags),
+                now,
+            ),
+        )
+        return {"id": eid, "created_at": now}
+
+    def get_admin_analytics(self, *, recent_limit: int = 40) -> dict[str, Any]:
+        """Aggregate users, prompts, boards, popular topics, and recent activity for the site owner."""
+        users = self._execute(
+            """
+            SELECT u.id, u.email, u.display_name, u.auth_provider, u.is_admin,
+                   u.self_improve_opt_in, u.created_at, u.last_login_at,
+                   (SELECT COUNT(*) FROM prompt_events p WHERE p.user_id = u.id) AS prompt_count,
+                   (SELECT COUNT(*) FROM boards b WHERE b.user_id = u.id) AS board_count,
+                   (SELECT COUNT(*) FROM chat_threads c WHERE c.user_id = u.id) AS chat_count,
+                   (SELECT COUNT(*) FROM user_memories m WHERE m.user_id = u.id) AS memory_count
+            FROM users u
+            ORDER BY u.created_at DESC
+            """,
+            fetch="all",
+        )
+        total_boards_row = self._execute("SELECT COUNT(*) AS cnt FROM boards", fetch="one")
+        total_chats_row = self._execute("SELECT COUNT(*) AS cnt FROM chat_threads", fetch="one")
+        total_memories_row = self._execute("SELECT COUNT(*) AS cnt FROM user_memories", fetch="one")
+
+        events = self._execute(
+            """
+            SELECT p.id, p.user_id, COALESCE(u.email, p.user_id) AS user_email,
+                   COALESCE(u.display_name, 'Local Workspace') AS user_name,
+                   p.thread_id, p.board_id, p.kind, p.prompt, p.provider, p.model,
+                   p.succeeded, p.erc_errors, p.drc_errors, p.component_count, p.tags_json, p.created_at
+            FROM prompt_events p
+            LEFT JOIN users u ON u.id = p.user_id
+            ORDER BY p.id DESC
+            LIMIT 500
+            """,
+            fetch="all",
+        )
+        total_prompts_row = self._execute("SELECT COUNT(*) AS cnt FROM prompt_events", fetch="one")
+        total_prompts = int(total_prompts_row["cnt"]) if total_prompts_row else 0
+
+        cutoff_7d = (_dt.datetime.now(tz=_dt.timezone.utc) - _dt.timedelta(days=7)).isoformat()
+        active_7d = {
+            e["user_id"] for e in events if (e.get("created_at") or "") >= cutoff_7d
+        }
+        kind_counts = Counter(e["kind"] for e in events)
+        provider_counts = Counter(e["provider"] for e in events)
+        tag_counts: Counter[str] = Counter()
+        verified_builds = 0
+        total_builds = 0
+        for e in events:
+            if e["kind"] in {"design", "edit"}:
+                total_builds += 1
+                if e["succeeded"] and e["erc_errors"] == 0 and e["drc_errors"] == 0:
+                    verified_builds += 1
+            try:
+                for t in json.loads(e.get("tags_json") or "[]"):
+                    tag_counts[str(t)] += 1
+            except Exception:
+                pass
+
+        recent_prompts = [
+            {
+                "id": e["id"],
+                "user_id": e["user_id"],
+                "user_email": e["user_email"],
+                "user_name": e["user_name"],
+                "kind": e["kind"],
+                "prompt": e["prompt"],
+                "board_id": e["board_id"],
+                "provider": e["provider"],
+                "succeeded": bool(e["succeeded"]),
+                "erc_errors": e["erc_errors"],
+                "drc_errors": e["drc_errors"],
+                "component_count": e["component_count"],
+                "tags": json.loads(e.get("tags_json") or "[]"),
+                "created_at": e["created_at"],
+            }
+            for e in events[:recent_limit]
+        ]
+
+        return {
+            "summary": {
+                "total_users": len(users),
+                "active_users_7d": len(active_7d),
+                "total_prompts": total_prompts,
+                "total_boards": int(total_boards_row["cnt"]) if total_boards_row else 0,
+                "total_chats": int(total_chats_row["cnt"]) if total_chats_row else 0,
+                "total_memories": int(total_memories_row["cnt"]) if total_memories_row else 0,
+                "verified_build_rate_pct": round((verified_builds / total_builds) * 100.0, 1) if total_builds else 0.0,
+                "google_users": sum(1 for u in users if u.get("auth_provider") == "google"),
+            },
+            "prompts_by_kind": dict(kind_counts),
+            "prompts_by_provider": dict(provider_counts),
+            "top_topics": [{"topic": k, "count": v} for k, v in tag_counts.most_common(12)],
+            "users": [
+                {
+                    "id": u["id"],
+                    "email": u["email"],
+                    "display_name": u["display_name"],
+                    "auth_provider": u.get("auth_provider") or "password",
+                    "is_admin": bool(u.get("is_admin")) or _is_admin_email(u["email"]),
+                    "self_improve_opt_in": bool(u.get("self_improve_opt_in", 1)),
+                    "prompt_count": int(u.get("prompt_count") or 0),
+                    "board_count": int(u.get("board_count") or 0),
+                    "chat_count": int(u.get("chat_count") or 0),
+                    "memory_count": int(u.get("memory_count") or 0),
+                    "created_at": u["created_at"],
+                    "last_login_at": u.get("last_login_at"),
+                }
+                for u in users
+            ],
+            "recent_prompts": recent_prompts,
+        }

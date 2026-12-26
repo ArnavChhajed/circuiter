@@ -4,7 +4,11 @@ const state = {
   board: null,
   user: null,
   requireAuth: false,
+  googleOAuthEnabled: false,
   authMode: "login",
+  activeThreadId: null,
+  savedChats: [],
+  memories: [],
   chatMode: "advisor", // "advisor" | "build"
   advisorHistory: [],
   advisorSelections: {}, // qId -> option value
@@ -67,7 +71,9 @@ async function init() {
   }
 
   await refreshAuthState();
-  await refreshBoardList();
+  if (!state.requireAuth || state.user?.authenticated) {
+    await Promise.all([refreshBoardList(), refreshChatList(), refreshMemory()]);
+  }
   bindEvents();
   updateChatModeUI();
 }
@@ -77,11 +83,34 @@ async function refreshAuthState() {
     const me = await apiFetch("/api/auth/me");
     state.user = me.user;
     state.requireAuth = Boolean(me.require_auth);
+    state.googleOAuthEnabled = Boolean(me.google_oauth_enabled);
     const btn = $("btn-account");
     if (btn) {
       btn.textContent = me.user?.authenticated ? (me.user.display_name || me.user.email) : "Account";
     }
+    const analyticsBtn = $("btn-analytics");
+    if (analyticsBtn) {
+      analyticsBtn.classList.toggle("hidden", !me.user?.is_admin);
+    }
+    const optSelf = $("opt-self-improve");
+    if (optSelf) {
+      optSelf.checked = me.user?.self_improve_opt_in !== false;
+    }
     renderAccountModal();
+
+    // Enforce mandatory login gate in hosted mode until signed in
+    const mustGate = state.requireAuth && !me.user?.authenticated;
+    if (mustGate) {
+      $("account-modal")?.classList.remove("hidden");
+    }
+    $("btn-close-account")?.classList.toggle("hidden", mustGate);
+    $("auth-gate-note")?.classList.toggle("hidden", !mustGate);
+
+    const authErr = new URLSearchParams(window.location.search).get("auth_error");
+    if (authErr && $("auth-error")) {
+      $("auth-error").textContent = "Google sign-in was cancelled or failed. Please try again.";
+      $("account-modal")?.classList.remove("hidden");
+    }
   } catch {}
 }
 
@@ -92,16 +121,236 @@ function renderAccountModal() {
   const authed = Boolean(state.user?.authenticated);
   authForms.classList.toggle("hidden", authed);
   signedIn.classList.toggle("hidden", !authed);
+  $("btn-google-signin")?.classList.toggle("hidden", !state.googleOAuthEnabled);
+  $("google-auth-divider")?.classList.toggle("hidden", !state.googleOAuthEnabled);
   if (authed) {
+    if ($("account-modal-title")) $("account-modal-title").textContent = "Account, Memory & API Keys";
     $("account-display-name").textContent = state.user.display_name || state.user.email;
-    $("account-email").textContent = state.user.email || "";
+    $("account-email").textContent =
+      (state.user.email || "") + (state.user.auth_provider === "google" ? " (Google)" : "");
     refreshApiKeys();
   } else {
+    if ($("account-modal-title")) {
+      $("account-modal-title").textContent = state.requireAuth
+        ? "Sign In to Circuiter Studio"
+        : "Account & Hosted API Keys";
+    }
     const isReg = state.authMode === "register";
     $("tab-auth-login")?.classList.toggle("active", !isReg);
     $("tab-auth-register")?.classList.toggle("active", isReg);
     $("auth-name")?.classList.toggle("hidden", !isReg);
     if ($("btn-auth-submit")) $("btn-auth-submit").textContent = isReg ? "Create Account" : "Sign In";
+  }
+}
+
+/* ==================== SAVED CHATS, MEMORY & OWNER ANALYTICS ==================== */
+
+async function ensureActiveThread(initialTitle = "New PCB Chat") {
+  if (state.activeThreadId) return state.activeThreadId;
+  try {
+    const created = await apiFetch("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        title: initialTitle.slice(0, 60) || "New PCB Chat",
+        mode: state.chatMode,
+        board_id: state.board?.board_id || null,
+      }),
+    });
+    state.activeThreadId = created.thread_id;
+    await refreshChatList();
+    return state.activeThreadId;
+  } catch {
+    return null;
+  }
+}
+
+async function refreshChatList() {
+  const sel = $("chat-select");
+  if (!sel) return;
+  try {
+    const data = await apiFetch("/api/chats");
+    state.savedChats = data.chats || [];
+    const cur = state.activeThreadId || "";
+    sel.innerHTML = `<option value="">Saved Chats (${state.savedChats.length})</option>` +
+      state.savedChats
+        .map(
+          (c) =>
+            `<option value="${escapeHtml(c.thread_id)}" ${c.thread_id === cur ? "selected" : ""}>${escapeHtml(c.title)} (${Number(c.message_count || 0)})</option>`
+        )
+        .join("");
+    if ($("btn-delete-chat")) $("btn-delete-chat").disabled = !state.activeThreadId;
+  } catch {}
+}
+
+async function loadSavedChat(threadId) {
+  if (!threadId) {
+    state.activeThreadId = null;
+    if ($("btn-delete-chat")) $("btn-delete-chat").disabled = true;
+    return;
+  }
+  try {
+    const thread = await apiFetch(`/api/chats/${encodeURIComponent(threadId)}`);
+    state.activeThreadId = thread.thread_id;
+    if ($("btn-delete-chat")) $("btn-delete-chat").disabled = false;
+    const feed = $("chat-feed");
+    if (feed) {
+      feed.querySelectorAll(".msg").forEach((el) => el.remove());
+      $("chat-empty")?.classList.toggle("hidden", (thread.messages || []).length > 0);
+    }
+    state.advisorHistory = [];
+    let lastUserText = "";
+    for (const m of thread.messages || []) {
+      if (m.role === "assistant" && m.meta?.mode === "advisor") {
+        renderAdvisorResponseCard(
+          {
+            reply: m.content,
+            mode: m.meta.advisor_mode || (m.meta.board_id ? "edit" : "design"),
+            board_id: m.meta.board_id || null,
+            questions: m.meta.questions || [],
+            suggested_prompt: m.meta.suggested_prompt || lastUserText,
+            ready_to_build: m.meta.ready_to_build !== false,
+          },
+          lastUserText
+        );
+      } else {
+        const tag = m.meta?.mode === "design" ? "Design" : m.meta?.mode === "edit" ? "Edit" : "Saved Chat";
+        appendChatMessage(m.role === "assistant" ? "assistant" : "user", m.content, tag);
+        if (m.role === "user") lastUserText = m.content;
+      }
+      state.advisorHistory.push({ role: m.role, text: m.content });
+    }
+    if (thread.board_id && thread.board_id !== state.board?.board_id) {
+      try {
+        const boardPayload = await apiFetch(`/api/boards/${encodeURIComponent(thread.board_id)}`);
+        loadBoard(boardPayload, { preserveChat: true });
+      } catch {}
+    }
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function refreshMemory() {
+  try {
+    const data = await apiFetch("/api/memory");
+    state.memories = data.memories || [];
+    const badge = $("memory-count");
+    if (badge) badge.textContent = String(state.memories.length);
+    renderMemoryList();
+  } catch {}
+}
+
+function renderMemoryList() {
+  const list = $("memory-list");
+  if (!list) return;
+  if (!state.memories.length) {
+    list.innerHTML = `<div class="muted" style="padding:12px 4px;">No saved hardware preferences yet. As you chat or design boards, Circuiter will automatically remember your preferred MCUs, power rails, sensors, mounting holes, and JLCPCB part choices — or add one above.</div>`;
+    return;
+  }
+  list.innerHTML = state.memories
+    .map(
+      (m) => `
+      <div class="memory-item">
+        <div class="memory-meta">
+          <span class="memory-tag">${escapeHtml(m.category)}</span>
+          <strong>${escapeHtml(String(m.key).replace(/_/g, " "))}:</strong>
+          <span>${escapeHtml(m.value)}</span>
+          <span class="memory-source">${escapeHtml(m.source || "auto")}</span>
+        </div>
+        <button class="btn btn-xs btn-ghost" data-del-mem="${escapeHtml(m.id)}" title="Forget this preference">&times;</button>
+      </div>
+    `
+    )
+    .join("");
+  list.querySelectorAll("[data-del-mem]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await apiFetch(`/api/memory/${encodeURIComponent(btn.dataset.delMem)}`, { method: "DELETE" });
+      await refreshMemory();
+    });
+  });
+}
+
+async function loadOwnerAnalytics() {
+  const box = $("analytics-content");
+  if (!box) return;
+  box.innerHTML = `<p class="muted">Loading owner analytics...</p>`;
+  try {
+    const data = await apiFetch("/api/admin/analytics?limit=30");
+    const s = data.summary || {};
+    const si = data.self_improve || {};
+    const topicsHtml = (data.top_topics || []).length
+      ? (data.top_topics || [])
+          .map((t) => `<span class="topic-chip">${escapeHtml(t.topic)} (${Number(t.count)})</span>`)
+          .join("")
+      : `<span class="muted">No prompts logged yet.</span>`;
+
+    const usersRows = (data.users || []).length
+      ? (data.users || [])
+          .map(
+            (u) => `
+          <tr>
+            <td><strong>${escapeHtml(u.display_name || "User")}</strong><div class="muted">${escapeHtml(u.email)}</div></td>
+            <td>${escapeHtml(u.auth_provider || "password")}${u.is_admin ? " &middot; Admin" : ""}</td>
+            <td>${Number(u.prompt_count || 0)}</td>
+            <td>${Number(u.board_count || 0)}</td>
+            <td>${Number(u.chat_count || 0)}</td>
+            <td>${Number(u.memory_count || 0)}</td>
+            <td class="muted">${u.last_login_at ? escapeHtml(u.last_login_at.slice(0, 16).replace("T", " ")) : "—"}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="7" class="muted">No registered users yet.</td></tr>`;
+
+    const promptRows = (data.recent_prompts || []).length
+      ? (data.recent_prompts || [])
+          .map(
+            (p) => `
+          <tr>
+            <td>${escapeHtml(p.user_email)}</td>
+            <td><span class="memory-tag">${escapeHtml(p.kind)}</span></td>
+            <td class="prompt-cell" title="${escapeHtml(p.prompt)}">${escapeHtml(p.prompt)}</td>
+            <td>${p.succeeded ? (p.erc_errors === 0 && p.drc_errors === 0 ? "Verified" : "Built") : "Failed"}</td>
+            <td class="muted">${escapeHtml((p.tags || []).slice(0, 3).join(", "))}</td>
+            <td class="muted">${escapeHtml((p.created_at || "").slice(0, 16).replace("T", " "))}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted">No prompts logged yet.</td></tr>`;
+
+    box.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">Total Users</div><div class="kpi-value">${Number(s.total_users || 0)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Active (7d)</div><div class="kpi-value">${Number(s.active_users_7d || 0)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Total Prompts</div><div class="kpi-value">${Number(s.total_prompts || 0)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Boards Built</div><div class="kpi-value">${Number(s.total_boards || 0)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Saved Chats</div><div class="kpi-value">${Number(s.total_chats || 0)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Verified Rate</div><div class="kpi-value">${Number(s.verified_build_rate_pct || 0)}%</div></div>
+        <div class="kpi-card"><div class="kpi-label">Self-Improve Traces</div><div class="kpi-value">${Number(si.verified_traces || 0)}</div></div>
+      </div>
+
+      <div class="analytics-section">
+        <h4>What Users Are Building (Top Hardware Topics)</h4>
+        <div class="topic-chips">${topicsHtml}</div>
+      </div>
+
+      <div class="analytics-section">
+        <h4>Registered Users (${(data.users || []).length})</h4>
+        <table class="analytics-table">
+          <thead><tr><th>User</th><th>Provider</th><th>Prompts</th><th>Boards</th><th>Chats</th><th>Memories</th><th>Last Login</th></tr></thead>
+          <tbody>${usersRows}</tbody>
+        </table>
+      </div>
+
+      <div class="analytics-section">
+        <h4>Recent Prompts (${(data.recent_prompts || []).length})</h4>
+        <table class="analytics-table">
+          <thead><tr><th>User</th><th>Mode</th><th>Prompt</th><th>Status</th><th>Topics</th><th>Time (UTC)</th></tr></thead>
+          <tbody>${promptRows}</tbody>
+        </table>
+      </div>
+    `;
+  } catch (err) {
+    box.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
   }
 }
 
@@ -250,8 +499,22 @@ function setBusy(isBusy) {
 
 /* ==================== BOARD LOADING & INSPECTOR PANELS ==================== */
 
-function loadBoard(payload) {
+function loadBoard(payload, { preserveChat = false, preserveThread = false } = {}) {
+  const prevBoardId = state.board?.board_id || null;
   state.board = payload;
+  if (preserveThread && payload?.board_id && state.activeThreadId) {
+    const activeChat = state.savedChats.find((c) => c.thread_id === state.activeThreadId);
+    if (activeChat) activeChat.board_id = payload.board_id;
+  } else if (!preserveChat && payload?.board_id && payload.board_id !== prevBoardId) {
+    const activeChat = state.savedChats.find((c) => c.thread_id === state.activeThreadId);
+    if (!activeChat || (activeChat.board_id && activeChat.board_id !== payload.board_id)) {
+      const matchingChat = state.savedChats.find((c) => c.board_id === payload.board_id);
+      state.activeThreadId = matchingChat ? matchingChat.thread_id : null;
+      const sel = $("chat-select");
+      if (sel) sel.value = state.activeThreadId || "";
+      if ($("btn-delete-chat")) $("btn-delete-chat").disabled = !state.activeThreadId;
+    }
+  }
   state.highlightedNet = null;
   state.selectedCompRef = null;
   state.measurePts = [];
@@ -269,7 +532,7 @@ function loadBoard(payload) {
 
   renderStatusPills(payload);
   renderExports(payload);
-  renderChat(payload);
+  if (!preserveChat) renderChat(payload);
   renderCanvas();
   renderWhyPanel(payload);
   renderBomPanel(payload);
@@ -452,137 +715,155 @@ function buildSynthesizedPrompt(basePrompt, questions, selections) {
 
 async function runAdvisorChat(message, { newBoard = false } = {}) {
   setBusy(true);
+  const threadId = await ensureActiveThread(message);
   appendChatMessage("user", message, "Advisor");
   state.advisorHistory.push({ role: "user", text: message });
 
+  const reviewedBoardId = newBoard ? null : (state.board?.board_id || null);
   try {
     const res = await apiFetch("/api/chat/advise", {
       method: "POST",
       body: JSON.stringify({
         message,
-        board_id: newBoard ? null : (state.board?.board_id || null),
+        board_id: reviewedBoardId,
         provider: $("provider-select").value,
         history: state.advisorHistory.slice(-10),
+        thread_id: threadId,
       }),
     });
+    refreshChatList();
+    refreshMemory();
 
     state.advisorHistory.push({ role: "assistant", text: res.reply });
-    const msgEl = appendChatMessage("assistant", res.reply, res.mode === "edit" ? "Board Review" : "Hardware Plan");
-    const localSelections = {};
-
-    if (res.questions && res.questions.length) {
-      const qWrap = document.createElement("div");
-      qWrap.className = "advisor-questions";
-
-      for (const q of res.questions) {
-        const card = document.createElement("div");
-        card.className = "adv-q-card";
-        card.innerHTML = `
-          <div class="adv-q-topic">${escapeHtml(q.topic)}</div>
-          <div class="adv-q-text">${escapeHtml(q.question)}</div>
-          ${q.why_it_matters ? `<div class="adv-q-why">${escapeHtml(q.why_it_matters)}</div>` : ""}
-          <div class="adv-options"></div>
-        `;
-        const optWrap = card.querySelector(".adv-options");
-        for (const opt of q.options || []) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = `adv-opt-btn ${opt.recommended ? "selected" : ""}`;
-          if (opt.recommended) localSelections[q.id] = opt.value;
-          btn.innerHTML = `
-            <div class="adv-opt-top">
-              <span>${escapeHtml(opt.label)}</span>
-              ${opt.recommended ? '<span class="rec-pill">Recommended</span>' : ""}
-            </div>
-            ${opt.reason ? `<div class="adv-opt-reason">${escapeHtml(opt.reason)}</div>` : ""}
-          `;
-          btn.addEventListener("click", () => {
-            optWrap.querySelectorAll(".adv-opt-btn").forEach((b) => b.classList.remove("selected"));
-            btn.classList.add("selected");
-            localSelections[q.id] = opt.value;
-            if (!res.ready_to_build) {
-              // On safety refusal, clicking a safe alternative starts a clean safe new-board Advisor turn
-              state.advisorHistory = [];
-              runAdvisorChat(`Design a safe low-voltage board with ${opt.value}`, { newBoard: true });
-              return;
-            }
-            updatePreview(true);
-          });
-          optWrap.appendChild(btn);
-        }
-        qWrap.appendChild(card);
-      }
-      msgEl.appendChild(qWrap);
-    }
-
-    // Build / Apply CTA box — only rendered when Advisor approves ready_to_build
-    let currentPrompt = res.suggested_prompt || message;
-    const baseSpec =
-      res.mode === "edit"
-        ? message
-        : state.advisorHistory
-            .filter((m) => m.role === "user")
-            .map((m) => m.text.trim())
-            .filter(Boolean)
-            .join(". ");
-
-    let updatePreview = () => {};
-    if (res.ready_to_build) {
-      const buildBox = document.createElement("div");
-      buildBox.className = "adv-build-box";
-      const previewEl = document.createElement("div");
-      previewEl.className = "adv-build-preview";
-      const actionsEl = document.createElement("div");
-      actionsEl.className = "adv-build-actions";
-
-      const ctaBtn = document.createElement("button");
-      ctaBtn.type = "button";
-      ctaBtn.className = "btn btn-sm btn-emerald";
-      ctaBtn.textContent = res.mode === "edit" ? "Apply Recommended Edit" : "Build This Board";
-
-      const editPromptBtn = document.createElement("button");
-      editPromptBtn.type = "button";
-      editPromptBtn.className = "btn btn-xs btn-ghost";
-      editPromptBtn.textContent = "Edit Prompt";
-
-      updatePreview = (userChangedSelection = false) => {
-        if (!userChangedSelection && res.suggested_prompt) {
-          currentPrompt = res.suggested_prompt;
-        } else {
-          currentPrompt = buildSynthesizedPrompt(baseSpec || message, res.questions, localSelections) || res.suggested_prompt || message;
-        }
-        previewEl.innerHTML = `<strong>Ready spec:</strong> ${escapeHtml(currentPrompt)}`;
-      };
-      updatePreview(false);
-
-      ctaBtn.addEventListener("click", () => {
-        if (res.mode === "edit" && state.board) {
-          // Always stage Advisor recommended edits so the user can review & accept/reject the Hardware Diff
-          runEdit(currentPrompt, { forceStaged: true });
-        } else {
-          runDesign(currentPrompt);
-        }
-      });
-      editPromptBtn.addEventListener("click", () => {
-        state.chatMode = "build";
-        state.forceNewDesign = res.mode === "design";
-        updateChatModeUI();
-        $("prompt-input").value = currentPrompt;
-        $("prompt-input").focus();
-      });
-
-      actionsEl.appendChild(ctaBtn);
-      actionsEl.appendChild(editPromptBtn);
-      buildBox.appendChild(previewEl);
-      buildBox.appendChild(actionsEl);
-      msgEl.appendChild(buildBox);
-    }
+    renderAdvisorResponseCard({ ...res, board_id: reviewedBoardId }, message);
 
     $("chat-feed").scrollTop = $("chat-feed").scrollHeight;
   } catch (err) {
     appendChatMessage("assistant", `Advisor error: ${err.message}`, "Error");
   } finally {
     setBusy(false);
+  }
+}
+
+function renderAdvisorResponseCard(res, message) {
+  const msgEl = appendChatMessage("assistant", res.reply, res.mode === "edit" ? "Board Review" : "Hardware Plan");
+  const localSelections = {};
+
+  if (res.questions && res.questions.length) {
+    const qWrap = document.createElement("div");
+    qWrap.className = "advisor-questions";
+
+    for (const q of res.questions) {
+      const card = document.createElement("div");
+      card.className = "adv-q-card";
+      card.innerHTML = `
+        <div class="adv-q-topic">${escapeHtml(q.topic)}</div>
+        <div class="adv-q-text">${escapeHtml(q.question)}</div>
+        ${q.why_it_matters ? `<div class="adv-q-why">${escapeHtml(q.why_it_matters)}</div>` : ""}
+        <div class="adv-options"></div>
+      `;
+      const optWrap = card.querySelector(".adv-options");
+      for (const opt of q.options || []) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `adv-opt-btn ${opt.recommended ? "selected" : ""}`;
+        if (opt.recommended) localSelections[q.id] = opt.value;
+        btn.innerHTML = `
+          <div class="adv-opt-top">
+            <span>${escapeHtml(opt.label)}</span>
+            ${opt.recommended ? '<span class="rec-pill">Recommended</span>' : ""}
+          </div>
+          ${opt.reason ? `<div class="adv-opt-reason">${escapeHtml(opt.reason)}</div>` : ""}
+        `;
+        btn.addEventListener("click", () => {
+          optWrap.querySelectorAll(".adv-opt-btn").forEach((b) => b.classList.remove("selected"));
+          btn.classList.add("selected");
+          localSelections[q.id] = opt.value;
+          if (!res.ready_to_build) {
+            state.advisorHistory = [];
+            runAdvisorChat(`Design a safe low-voltage board with ${opt.value}`, { newBoard: true });
+            return;
+          }
+          updatePreview(true);
+        });
+        optWrap.appendChild(btn);
+      }
+      qWrap.appendChild(card);
+    }
+    msgEl.appendChild(qWrap);
+  }
+
+  let currentPrompt = res.suggested_prompt || message;
+  const baseSpec =
+    res.mode === "edit"
+      ? message
+      : state.advisorHistory
+          .filter((m) => m.role === "user")
+          .map((m) => m.text.trim())
+          .filter(Boolean)
+          .join(". ");
+
+  let updatePreview = () => {};
+  if (res.ready_to_build) {
+    const buildBox = document.createElement("div");
+    buildBox.className = "adv-build-box";
+    const previewEl = document.createElement("div");
+    previewEl.className = "adv-build-preview";
+    const actionsEl = document.createElement("div");
+    actionsEl.className = "adv-build-actions";
+
+    const ctaBtn = document.createElement("button");
+    ctaBtn.type = "button";
+    ctaBtn.className = "btn btn-sm btn-emerald";
+    ctaBtn.textContent = res.mode === "edit" ? "Apply Recommended Edit" : "Build This Board";
+
+    const editPromptBtn = document.createElement("button");
+    editPromptBtn.type = "button";
+    editPromptBtn.className = "btn btn-xs btn-ghost";
+    editPromptBtn.textContent = "Edit Prompt";
+
+    updatePreview = (userChangedSelection = false) => {
+      if (!userChangedSelection && res.suggested_prompt) {
+        currentPrompt = res.suggested_prompt;
+      } else {
+        currentPrompt = buildSynthesizedPrompt(baseSpec || message, res.questions, localSelections) || res.suggested_prompt || message;
+      }
+      previewEl.innerHTML = `<strong>Ready spec:</strong> ${escapeHtml(currentPrompt)}`;
+    };
+    updatePreview(false);
+
+    const targetBoardId = res.board_id || (res.mode === "edit" ? state.board?.board_id || null : null);
+    ctaBtn.addEventListener("click", async () => {
+      if (res.mode === "edit") {
+        if (targetBoardId && state.board?.board_id !== targetBoardId) {
+          try {
+            const targetBoard = await apiFetch(`/api/boards/${encodeURIComponent(targetBoardId)}`);
+            loadBoard(targetBoard, { preserveChat: true, preserveThread: true });
+          } catch {
+            appendChatMessage("assistant", "The board this recommendation reviewed is no longer available.", "Error");
+            return;
+          }
+        }
+        if (state.board) {
+          runEdit(currentPrompt, { forceStaged: true });
+          return;
+        }
+      }
+      runDesign(currentPrompt);
+    });
+    editPromptBtn.addEventListener("click", () => {
+      state.chatMode = "build";
+      state.forceNewDesign = res.mode === "design";
+      updateChatModeUI();
+      $("prompt-input").value = currentPrompt;
+      $("prompt-input").focus();
+    });
+
+    actionsEl.appendChild(ctaBtn);
+    actionsEl.appendChild(editPromptBtn);
+    buildBox.appendChild(previewEl);
+    buildBox.appendChild(actionsEl);
+    msgEl.appendChild(buildBox);
   }
 }
 
@@ -1467,13 +1748,17 @@ function updateNetBanner() {
 async function runDesign(prompt) {
   setBusy(true);
   try {
+    const threadId = await ensureActiveThread(prompt);
     const payload = await runJobWithSSE("/api/jobs/design", {
       prompt,
       provider: $("provider-select").value,
       auto_route: $("opt-route").checked,
       opt_in_traces: $("opt-traces").checked,
+      thread_id: threadId,
     });
-    loadBoard(payload);
+    loadBoard(payload, { preserveThread: true });
+    refreshChatList();
+    refreshMemory();
   } catch (err) {
     appendChatMessage("assistant", `Build failed: ${err.message}`, "Error");
   } finally {
@@ -1485,14 +1770,18 @@ async function runEdit(instruction, { forceStaged = false } = {}) {
   if (!state.board) return runDesign(instruction);
   setBusy(true);
   try {
+    const threadId = await ensureActiveThread(instruction);
     const payload = await runJobWithSSE(`/api/jobs/boards/${state.board.board_id}/edit`, {
       instruction,
       provider: $("provider-select").value,
       auto_route: $("opt-route").checked,
       opt_in_traces: $("opt-traces").checked,
       staged: forceStaged || ($("opt-stage") ? $("opt-stage").checked : false),
+      thread_id: threadId,
     });
-    loadBoard(payload);
+    loadBoard(payload, { preserveThread: true });
+    refreshChatList();
+    refreshMemory();
     switchInspectorTab("diff");
   } catch (err) {
     appendChatMessage("assistant", `Edit failed: ${err.message}`, "Error");
@@ -1796,10 +2085,12 @@ function bindEvents() {
 
 function resetWorkspaceUI() {
   state.board = null;
+  state.activeThreadId = null;
   state.highlightedNet = null;
   state.selectedCompRef = null;
   state.advisorHistory = [];
   state.measurePts = [];
+  if ($("btn-delete-chat")) $("btn-delete-chat").disabled = true;
   $("canvas-empty")?.classList.remove("hidden");
   $("quick-edits")?.classList.add("hidden");
   $("comp-inspector")?.classList.add("hidden");
@@ -1997,6 +2288,84 @@ function resetWorkspaceUI() {
     state.dragging = false;
   });
 
+  // Saved Chats Bar
+  $("chat-select")?.addEventListener("change", async (e) => {
+    await loadSavedChat(e.target.value);
+  });
+  $("btn-new-chat")?.addEventListener("click", () => {
+    state.activeThreadId = null;
+    state.advisorHistory = [];
+    if ($("chat-select")) $("chat-select").value = "";
+    if ($("btn-delete-chat")) $("btn-delete-chat").disabled = true;
+    const feed = $("chat-feed");
+    if (feed) {
+      feed.querySelectorAll(".msg").forEach((el) => el.remove());
+      $("chat-empty")?.classList.remove("hidden");
+    }
+    $("prompt-input")?.focus();
+  });
+  $("btn-delete-chat")?.addEventListener("click", async () => {
+    if (!state.activeThreadId) return;
+    await apiFetch(`/api/chats/${encodeURIComponent(state.activeThreadId)}`, { method: "DELETE" });
+    state.activeThreadId = null;
+    state.advisorHistory = [];
+    const feed = $("chat-feed");
+    if (feed) {
+      feed.querySelectorAll(".msg").forEach((el) => el.remove());
+      $("chat-empty")?.classList.remove("hidden");
+    }
+    await refreshChatList();
+  });
+
+  // Hardware Memory Modal
+  $("btn-memory")?.addEventListener("click", async () => {
+    $("memory-modal")?.classList.remove("hidden");
+    await refreshMemory();
+  });
+  $("btn-close-memory")?.addEventListener("click", () => $("memory-modal")?.classList.add("hidden"));
+  $("memory-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const status = $("memory-status");
+    try {
+      await apiFetch("/api/memory", {
+        method: "POST",
+        body: JSON.stringify({
+          category: $("mem-category").value,
+          key: $("mem-key").value.trim(),
+          value: $("mem-value").value.trim(),
+        }),
+      });
+      $("mem-key").value = "";
+      $("mem-value").value = "";
+      if (status) status.textContent = "Saved to your hardware memory.";
+      await refreshMemory();
+    } catch (err) {
+      if (status) status.textContent = err.message;
+    }
+  });
+  $("btn-clear-memory")?.addEventListener("click", async () => {
+    await apiFetch("/api/memory", { method: "DELETE" });
+    if ($("memory-status")) $("memory-status").textContent = "Cleared all hardware memory.";
+    await refreshMemory();
+  });
+
+  // Owner Analytics & Self-Improvement Modal
+  $("btn-analytics")?.addEventListener("click", async () => {
+    $("analytics-modal")?.classList.remove("hidden");
+    await loadOwnerAnalytics();
+  });
+  $("btn-close-analytics")?.addEventListener("click", () => $("analytics-modal")?.classList.add("hidden"));
+  $("btn-refresh-analytics")?.addEventListener("click", () => loadOwnerAnalytics());
+  $("btn-export-sft")?.addEventListener("click", async () => {
+    try {
+      const res = await apiFetch("/api/admin/self-improve/export-sft", { method: "POST" });
+      alert(`Exported ${res.exported} KiCad-verified traces to ${res.sft_file} for LoRA retraining.`);
+      await loadOwnerAnalytics();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
   // Account & API Keys Modal
   $("btn-account")?.addEventListener("click", () => {
     $("account-modal")?.classList.remove("hidden");
@@ -2004,7 +2373,20 @@ function resetWorkspaceUI() {
     if ($("auth-error")) $("auth-error").textContent = "";
     renderAccountModal();
   });
-  $("btn-close-account")?.addEventListener("click", () => $("account-modal")?.classList.add("hidden"));
+  $("btn-close-account")?.addEventListener("click", () => {
+    if (state.requireAuth && !state.user?.authenticated) return;
+    $("account-modal")?.classList.add("hidden");
+  });
+  $("opt-self-improve")?.addEventListener("change", async (e) => {
+    try {
+      await apiFetch("/api/auth/preferences", {
+        method: "PATCH",
+        body: JSON.stringify({ self_improve_opt_in: e.target.checked }),
+      });
+    } catch (err) {
+      alert(err.message);
+    }
+  });
   $("tab-auth-login")?.addEventListener("click", () => { state.authMode = "login"; renderAccountModal(); });
   $("tab-auth-register")?.addEventListener("click", () => { state.authMode = "register"; renderAccountModal(); });
   $("auth-form")?.addEventListener("submit", async (e) => {
@@ -2019,7 +2401,8 @@ function resetWorkspaceUI() {
       $("auth-password").value = "";
       resetWorkspaceUI();
       await refreshAuthState();
-      await refreshBoardList();
+      $("account-modal")?.classList.add("hidden");
+      await Promise.all([refreshBoardList(), refreshChatList(), refreshMemory()]);
     } catch (err) {
       if (errEl) errEl.textContent = err.message;
     }
@@ -2028,7 +2411,9 @@ function resetWorkspaceUI() {
     await apiFetch("/api/auth/logout", { method: "POST" });
     resetWorkspaceUI();
     await refreshAuthState();
-    await refreshBoardList();
+    if (!state.requireAuth) {
+      await Promise.all([refreshBoardList(), refreshChatList(), refreshMemory()]);
+    }
   });
   $("apikey-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();

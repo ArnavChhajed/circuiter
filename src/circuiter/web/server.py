@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -31,12 +32,21 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from circuiter.agent.explainer import explain_circuit_markdown
 from circuiter.agent.loop import CircuitAgent
+from circuiter.agent.memory import (
+    export_self_improve_sft,
+    extract_hardware_preferences,
+    extract_prompt_tags,
+    format_memory_context,
+    get_self_improve_stats,
+    get_user_rag_trace_paths,
+    record_verified_self_improvement,
+)
 from circuiter.checks.datasheet import run_datasheet_checks
 from circuiter.data.traces import TraceLogger
 from circuiter.db.store import LOCAL_USER_ID, DatabaseStore
@@ -65,7 +75,15 @@ from circuiter.pcb.fab_export import (
 from circuiter.pcb.placement import BOARD_ORIGIN_X_MM, BOARD_ORIGIN_Y_MM
 from circuiter.pcb.render3d import render_pcb_isometric_svg
 from circuiter.pcb.router import route_pcb as autoroute_pcb
-from circuiter.web.auth import SESSION_COOKIE_NAME, extract_auth_token, resolve_request_user
+from circuiter.web.auth import (
+    GOOGLE_OAUTH_STATE_COOKIE,
+    SESSION_COOKIE_NAME,
+    build_google_auth_url,
+    exchange_google_code,
+    extract_auth_token,
+    get_google_oauth_config,
+    resolve_request_user,
+)
 from circuiter.web.jobs import JobManager, ProgressFn
 
 _BOARD_ID_RE = re.compile(r"^[a-f0-9]{12}$")
@@ -94,6 +112,7 @@ class DesignRequest(BaseModel):
     model: Optional[str] = None
     auto_route: bool = Field(default=True)
     opt_in_traces: bool = Field(default=False)
+    thread_id: Optional[str] = Field(default=None)
 
 
 class EditRequest(BaseModel):
@@ -103,6 +122,7 @@ class EditRequest(BaseModel):
     auto_route: bool = Field(default=True)
     opt_in_traces: bool = Field(default=False)
     staged: bool = Field(default=False)
+    thread_id: Optional[str] = Field(default=None)
 
 
 class ComponentMove(BaseModel):
@@ -122,6 +142,29 @@ class AdviseRequest(BaseModel):
     board_id: Optional[str] = Field(default=None)
     provider: str = Field(default="demo")
     history: list[dict[str, str]] = Field(default_factory=list)
+    thread_id: Optional[str] = Field(default=None)
+
+
+class PreferencesUpdateRequest(BaseModel):
+    self_improve_opt_in: bool
+
+
+class ChatThreadCreateRequest(BaseModel):
+    title: str = Field(default="New PCB Chat", max_length=120)
+    mode: str = Field(default="advisor")
+    board_id: Optional[str] = Field(default=None)
+
+
+class ChatThreadUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=120)
+    mode: Optional[str] = Field(default=None)
+    board_id: Optional[str] = Field(default=None)
+
+
+class MemoryUpsertRequest(BaseModel):
+    category: str = Field(default="preference", min_length=1, max_length=32)
+    key: str = Field(..., min_length=1, max_length=64)
+    value: str = Field(..., min_length=1, max_length=240)
 
 
 def _validate_board_id(board_id: str) -> str:
@@ -670,12 +713,19 @@ def create_app(
         app.add_middleware(
             CORSMiddleware,
             allow_origins=cors_origins,
-            allow_methods=["GET", "POST", "DELETE"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
             allow_headers=["Content-Type", "Authorization", "X-API-Key"],
             allow_credentials=True,
         )
 
-    _PUBLIC_PREFIXES = ("/api/health", "/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/auth/me")
+    _PUBLIC_PREFIXES = (
+        "/api/health",
+        "/api/auth/register",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/me",
+        "/api/auth/google",
+    )
 
     @app.middleware("http")
     async def _security_headers_middleware(request: Request, call_next: Any) -> Response:
@@ -951,9 +1001,265 @@ def create_app(
             "id": LOCAL_USER_ID,
             "email": "local@circuiter.local",
             "display_name": "Local Workspace",
+            "auth_provider": "local",
+            "is_admin": not auth_required,
+            "self_improve_opt_in": True,
             "authenticated": False,
         }
-        return {"user": user, "require_auth": auth_required, "db_backend": db.backend}
+        gcfg = get_google_oauth_config(request)
+        return {
+            "user": user,
+            "require_auth": auth_required,
+            "google_oauth_enabled": bool(gcfg["enabled"]),
+            "db_backend": db.backend,
+        }
+
+    @app.patch("/api/auth/preferences")
+    def auth_update_preferences(req: PreferencesUpdateRequest, request: Request) -> dict[str, Any]:
+        user = getattr(request.state, "user", None)
+        if user and user.get("authenticated"):
+            db.set_self_improve_opt_in(user["id"], req.self_improve_opt_in)
+            updated = db.get_user(user["id"])
+            return {"user": {**(updated or user), "authenticated": True}}
+        return {"user": {**(user or {"id": LOCAL_USER_ID}), "self_improve_opt_in": req.self_improve_opt_in}}
+
+    @app.get("/api/auth/google/start")
+    def auth_google_start(request: Request) -> Response:
+        _enforce_auth_rate_limit(request)
+        gcfg = get_google_oauth_config(request)
+        if not gcfg["enabled"]:
+            raise HTTPException(
+                status_code=503,
+                detail="Google Sign-In is not configured on this server (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).",
+            )
+        state = secrets.token_urlsafe(24)
+        url = build_google_auth_url(
+            client_id=gcfg["client_id"],
+            redirect_uri=gcfg["redirect_uri"],
+            state=state,
+        )
+        resp = RedirectResponse(url=url, status_code=302)
+        resp.set_cookie(
+            key=GOOGLE_OAUTH_STATE_COOKIE,
+            value=state,
+            httponly=True,
+            secure=_is_https_request(request),
+            samesite="lax",
+            max_age=600,
+        )
+        return resp
+
+    @app.get("/api/auth/google/callback")
+    def auth_google_callback(
+        request: Request,
+        code: Optional[str] = Query(default=None),
+        state: Optional[str] = Query(default=None),
+        error: Optional[str] = Query(default=None),
+    ) -> Response:
+        _enforce_auth_rate_limit(request)
+        if error:
+            return RedirectResponse(url="/studio?auth_error=google_denied", status_code=302)
+        expected_state = request.cookies.get(GOOGLE_OAUTH_STATE_COOKIE) or ""
+        if not code or not state or not expected_state or not secrets.compare_digest(state, expected_state):
+            raise HTTPException(status_code=400, detail="Invalid or expired Google OAuth state.")
+        gcfg = get_google_oauth_config(request)
+        if not gcfg["enabled"]:
+            raise HTTPException(status_code=503, detail="Google Sign-In is not configured.")
+        profile = exchange_google_code(
+            code=code,
+            client_id=gcfg["client_id"],
+            client_secret=gcfg["client_secret"],
+            redirect_uri=gcfg["redirect_uri"],
+        )
+        user = db.upsert_google_user(
+            google_sub=profile["google_sub"],
+            email=profile["email"],
+            display_name=profile["display_name"],
+            avatar_url=profile["avatar_url"],
+        )
+        token, _expires_at = db.create_session(user["id"])
+        resp = RedirectResponse(url="/studio", status_code=302)
+        resp.delete_cookie(key=GOOGLE_OAUTH_STATE_COOKIE)
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            secure=_is_https_request(request),
+            samesite="lax",
+            max_age=60 * 60 * 24 * 14,
+        )
+        return resp
+
+    def _require_admin_user(request: Request) -> dict[str, Any]:
+        user = getattr(request.state, "user", None)
+        if not user or not user.get("is_admin"):
+            raise HTTPException(status_code=403, detail="Owner/admin access required to view analytics.")
+        return user
+
+    def _user_memory_context(uid: str) -> str:
+        return format_memory_context(db.list_user_memories(uid))
+
+    def _user_self_improve_opt_in(uid: str) -> bool:
+        if uid == LOCAL_USER_ID:
+            return False
+        u = db.get_user(uid)
+        return bool(u.get("self_improve_opt_in", False)) if u else False
+
+    def _learn_from_prompt(
+        uid: str,
+        prompt: str,
+        *,
+        kind: str,
+        provider: str,
+        model: str = "",
+        thread_id: Optional[str] = None,
+        board_id: Optional[str] = None,
+        ir: Optional[dict[str, Any]] = None,
+        before_ir: Optional[dict[str, Any]] = None,
+        code: str = "",
+        explanation_md: str = "",
+        attempts_used: int = 1,
+        succeeded: bool = True,
+        erc_errors: int = 0,
+        drc_errors: int = 0,
+        erc_checked: bool = False,
+        drc_checked: bool = False,
+        datasheet_errors: int = 0,
+        datasheet_warnings: int = 0,
+    ) -> dict[str, Any]:
+        """Auto-extract user hardware preferences, log analytics telemetry, and record verified self-improvement."""
+        learned_memories: list[dict[str, Any]] = []
+        for cat, key, val, conf in extract_hardware_preferences(prompt, ir):
+            try:
+                learned_memories.append(
+                    db.upsert_user_memory(uid, category=cat, key=key, value=val, source="auto", confidence=conf)
+                )
+            except Exception:
+                pass
+
+        tags = extract_prompt_tags(prompt, ir)
+        db.log_prompt_event(
+            user_id=uid,
+            thread_id=thread_id,
+            board_id=board_id,
+            kind=kind,
+            prompt=prompt,
+            provider=provider,
+            model=model,
+            succeeded=succeeded,
+            erc_errors=erc_errors,
+            drc_errors=drc_errors,
+            component_count=len((ir or {}).get("components", [])),
+            tags=tags,
+        )
+
+        self_improved = {"recorded": False, "reason": "not_a_build"}
+        if kind in {"design", "edit"} and succeeded and ir is not None and code:
+            self_improved = record_verified_self_improvement(
+                ws_root,
+                user_id=uid,
+                prompt=prompt,
+                code=code,
+                ir=ir,
+                mode=kind,
+                provider=provider,
+                model=model,
+                before_ir=before_ir,
+                explanation_md=explanation_md,
+                attempts_used=attempts_used,
+                erc_errors=erc_errors,
+                drc_errors=drc_errors,
+                erc_checked=erc_checked,
+                drc_checked=drc_checked,
+                datasheet_errors=datasheet_errors,
+                datasheet_warnings=datasheet_warnings,
+                opt_in=_user_self_improve_opt_in(uid),
+            )
+        return {"learned_memories": learned_memories, "self_improved": self_improved, "tags": tags}
+
+    # ---- Saved Chats, User Hardware Memory & Owner Analytics ----
+
+    @app.get("/api/chats")
+    def list_chats() -> dict[str, Any]:
+        uid = _active_user_id()
+        return {"chats": db.list_chat_threads(uid)}
+
+    @app.post("/api/chats")
+    def create_chat(req: ChatThreadCreateRequest) -> dict[str, Any]:
+        uid = _active_user_id()
+        return db.create_chat_thread(uid, title=req.title, mode=req.mode, board_id=req.board_id)
+
+    @app.get("/api/chats/{thread_id}")
+    def get_chat(thread_id: str) -> dict[str, Any]:
+        uid = _active_user_id()
+        thread = db.get_chat_thread(uid, thread_id)
+        if thread is None:
+            raise HTTPException(status_code=404, detail="Chat thread not found.")
+        return thread
+
+    @app.patch("/api/chats/{thread_id}")
+    def update_chat(thread_id: str, req: ChatThreadUpdateRequest) -> dict[str, Any]:
+        uid = _active_user_id()
+        thread = db.update_chat_thread(uid, thread_id, title=req.title, board_id=req.board_id, mode=req.mode)
+        if thread is None:
+            raise HTTPException(status_code=404, detail="Chat thread not found.")
+        return thread
+
+    @app.delete("/api/chats/{thread_id}")
+    def delete_chat(thread_id: str) -> dict[str, Any]:
+        uid = _active_user_id()
+        if not db.delete_chat_thread(uid, thread_id):
+            raise HTTPException(status_code=404, detail="Chat thread not found.")
+        return {"ok": True, "thread_id": thread_id}
+
+    @app.get("/api/memory")
+    def list_memory() -> dict[str, Any]:
+        uid = _active_user_id()
+        return {
+            "memories": db.list_user_memories(uid),
+            "self_improve_opt_in": _user_self_improve_opt_in(uid),
+        }
+
+    @app.post("/api/memory")
+    def upsert_memory(req: MemoryUpsertRequest) -> dict[str, Any]:
+        uid = _active_user_id()
+        try:
+            mem = db.upsert_user_memory(
+                uid,
+                category=req.category,
+                key=req.key,
+                value=req.value,
+                source="manual",
+                confidence=1.0,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"memory": mem}
+
+    @app.delete("/api/memory/{memory_id}")
+    def delete_memory(memory_id: str) -> dict[str, Any]:
+        uid = _active_user_id()
+        if not db.delete_user_memory(uid, memory_id):
+            raise HTTPException(status_code=404, detail="Memory item not found.")
+        return {"ok": True, "id": memory_id}
+
+    @app.delete("/api/memory")
+    def clear_memory() -> dict[str, Any]:
+        uid = _active_user_id()
+        removed = db.clear_user_memories(uid)
+        return {"ok": True, "removed": removed}
+
+    @app.get("/api/admin/analytics")
+    def admin_analytics(request: Request, limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:
+        _require_admin_user(request)
+        data = db.get_admin_analytics(recent_limit=limit)
+        data["self_improve"] = get_self_improve_stats(ws_root)
+        return data
+
+    @app.post("/api/admin/self-improve/export-sft")
+    def admin_export_self_improve_sft(request: Request) -> dict[str, Any]:
+        _require_admin_user(request)
+        return export_self_improve_sft(ws_root)
 
     @app.get("/api/auth/api-keys")
     def auth_list_api_keys(request: Request) -> dict[str, Any]:
@@ -983,6 +1289,7 @@ def create_app(
         bdir = _board_dir(board_id)
         bdir.mkdir(parents=True, exist_ok=True)
 
+        uid = _active_user_id()
         has_kicad = _kicad_available()
         logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
         agent = CircuitAgent(
@@ -991,8 +1298,23 @@ def create_app(
             run_kicad_checks=has_kicad,
             trace_logger=logger,
         )
-        res = agent.design(req.prompt, bdir, max_attempts=3)
+        res = agent.design(
+            req.prompt,
+            bdir,
+            max_attempts=3,
+            user_memory_context=_user_memory_context(uid),
+            extra_rag_traces=get_user_rag_trace_paths(ws_root, uid),
+        )
         if not res.succeeded or res.ir is None or res.pcb_path is None:
+            _learn_from_prompt(
+                uid,
+                req.prompt,
+                kind="design",
+                provider=req.provider,
+                model=req.model or "",
+                thread_id=req.thread_id,
+                succeeded=False,
+            )
             err = res.attempts[-1].error if res.attempts else "Design generation failed."
             raise HTTPException(status_code=422, detail=f"Design failed: {err}")
 
@@ -1048,7 +1370,45 @@ def create_app(
         }
         _save_snapshot(board_id, state, f"Designed: {req.prompt[:60]}")
         _save_state(board_id, state)
-        return _build_board_payload(board_id, state)
+
+        erc_errs = int((state.get("erc") or {}).get("error_count") or 0)
+        drc_errs = int((state.get("drc") or {}).get("error_count") or 0)
+        ds_errs = int((state.get("datasheet_report") or {}).get("error_count") or 0)
+        ds_warns = int((state.get("datasheet_report") or {}).get("warning_count") or 0)
+        learn = _learn_from_prompt(
+            uid,
+            req.prompt,
+            kind="design",
+            provider=res.provider,
+            model=req.model or "",
+            thread_id=req.thread_id,
+            board_id=board_id,
+            ir=state["ir"],
+            code=state["builder_code"],
+            explanation_md=res.explanation_md,
+            attempts_used=len(res.attempts) or 1,
+            succeeded=True,
+            erc_errors=erc_errs,
+            drc_errors=drc_errs,
+            erc_checked=state.get("erc") is not None,
+            drc_checked=state.get("drc") is not None,
+            datasheet_errors=ds_errs,
+            datasheet_warnings=ds_warns,
+        )
+        if req.thread_id:
+            db.add_chat_message(uid, req.thread_id, "user", req.prompt, board_id=board_id, meta={"mode": "design"})
+            db.add_chat_message(
+                uid,
+                req.thread_id,
+                "assistant",
+                state["history"][-1]["text"],
+                board_id=board_id,
+                meta={"mode": "design", "board_id": board_id},
+            )
+        payload = _build_board_payload(board_id, state)
+        payload["learned_memories"] = learn["learned_memories"]
+        payload["self_improved"] = learn["self_improved"]
+        return payload
 
     def _select_root_schematic(extract_dir: Path, sch_files: list[Path], pcb_files: list[Path]) -> Path:
         """Pick the root `.kicad_sch`, avoiding hierarchical child sheets that sort earlier alphabetically."""
@@ -1255,6 +1615,7 @@ def create_app(
             rev_dir = bdir / f"rev_{next_ver}_{uuid.uuid4().hex[:6]}"
             rev_dir.mkdir(parents=True, exist_ok=True)
 
+            uid = _active_user_id()
             has_kicad = _kicad_available()
             logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
             agent = CircuitAgent(
@@ -1264,11 +1625,28 @@ def create_app(
                 trace_logger=logger,
             )
             try:
-                res = agent.edit(before_ir, req.instruction, rev_dir, max_attempts=3)
+                res = agent.edit(
+                    before_ir,
+                    req.instruction,
+                    rev_dir,
+                    max_attempts=3,
+                    user_memory_context=_user_memory_context(uid),
+                    extra_rag_traces=get_user_rag_trace_paths(ws_root, uid),
+                )
             except Exception:
                 shutil.rmtree(rev_dir, ignore_errors=True)
                 raise
             if not res.succeeded or res.ir is None or res.pcb_path is None:
+                _learn_from_prompt(
+                    uid,
+                    req.instruction,
+                    kind="edit",
+                    provider=req.provider,
+                    model=req.model or "",
+                    thread_id=req.thread_id,
+                    board_id=board_id,
+                    succeeded=False,
+                )
                 err = res.attempts[-1].error if res.attempts else "Edit failed."
                 shutil.rmtree(rev_dir, ignore_errors=True)
                 raise HTTPException(status_code=422, detail=f"Edit failed: {err}")
@@ -1292,6 +1670,10 @@ def create_app(
                     "next_version": next_ver,
                     "instruction": req.instruction,
                     "provider": res.provider,
+                    "model": req.model or "",
+                    "thread_id": req.thread_id,
+                    "before_ir": before_ir.model_dump(),
+                    "attempts_used": len(res.attempts) or 1,
                     "ir": res.ir.model_dump(),
                     "pcb_geometry": extract_pcb_geometry(rev_pcb_path, res.ir),
                     "erc": _serialize_verif(res.erc),
@@ -1356,7 +1738,45 @@ def create_app(
             }
             _save_snapshot(board_id, state, f"Edited: {req.instruction[:60]}")
             _save_state(board_id, state)
-            return _build_board_payload(board_id, state)
+            erc_errs = int((state.get("erc") or {}).get("error_count") or 0)
+            drc_errs = int((state.get("drc") or {}).get("error_count") or 0)
+            ds_errs = int((state.get("datasheet_report") or {}).get("error_count") or 0)
+            ds_warns = int((state.get("datasheet_report") or {}).get("warning_count") or 0)
+            learn = _learn_from_prompt(
+                uid,
+                req.instruction,
+                kind="edit",
+                provider=res.provider,
+                model=req.model or "",
+                thread_id=req.thread_id,
+                board_id=board_id,
+                ir=state["ir"],
+                before_ir=before_ir.model_dump(),
+                code=state["builder_code"],
+                explanation_md=res.explanation_md,
+                attempts_used=len(res.attempts) or 1,
+                succeeded=True,
+                erc_errors=erc_errs,
+                drc_errors=drc_errs,
+                erc_checked=state.get("erc") is not None,
+                drc_checked=state.get("drc") is not None,
+                datasheet_errors=ds_errs,
+                datasheet_warnings=ds_warns,
+            )
+            if req.thread_id:
+                db.add_chat_message(uid, req.thread_id, "user", req.instruction, board_id=board_id, meta={"mode": "edit"})
+                db.add_chat_message(
+                    uid,
+                    req.thread_id,
+                    "assistant",
+                    history[-1]["text"],
+                    board_id=board_id,
+                    meta={"mode": "edit", "board_id": board_id},
+                )
+            payload = _build_board_payload(board_id, state)
+            payload["learned_memories"] = learn["learned_memories"]
+            payload["self_improved"] = learn["self_improved"]
+            return payload
 
     @app.post("/api/boards/{board_id}/diff/accept")
     def accept_pending_diff(board_id: str) -> dict[str, Any]:
@@ -1413,7 +1833,47 @@ def create_app(
             }
             _save_snapshot(board_id, state, f"Accepted diff: {instr[:50]}")
             _save_state(board_id, state)
-            return _build_board_payload(board_id, state)
+            uid = _active_user_id()
+            erc_errs = int((state.get("erc") or {}).get("error_count") or 0)
+            drc_errs = int((state.get("drc") or {}).get("error_count") or 0)
+            ds_errs = int((state.get("datasheet_report") or {}).get("error_count") or 0)
+            ds_warns = int((state.get("datasheet_report") or {}).get("warning_count") or 0)
+            pending_thread_id = pending.get("thread_id")
+            learn = _learn_from_prompt(
+                uid,
+                instr,
+                kind="edit",
+                provider=str(pending.get("provider") or prev_state.get("provider") or "demo"),
+                model=str(pending.get("model") or ""),
+                thread_id=pending_thread_id,
+                board_id=board_id,
+                ir=state["ir"],
+                before_ir=pending.get("before_ir") or prev_state.get("ir"),
+                code=state["builder_code"],
+                explanation_md=state["explanation_md"],
+                attempts_used=int(pending.get("attempts_used") or 1),
+                succeeded=True,
+                erc_errors=erc_errs,
+                drc_errors=drc_errs,
+                erc_checked=state.get("erc") is not None,
+                drc_checked=state.get("drc") is not None,
+                datasheet_errors=ds_errs,
+                datasheet_warnings=ds_warns,
+            )
+            if pending_thread_id:
+                db.add_chat_message(uid, pending_thread_id, "user", instr, board_id=board_id, meta={"mode": "edit"})
+                db.add_chat_message(
+                    uid,
+                    pending_thread_id,
+                    "assistant",
+                    history[-1]["text"],
+                    board_id=board_id,
+                    meta={"mode": "edit", "board_id": board_id},
+                )
+            payload = _build_board_payload(board_id, state)
+            payload["learned_memories"] = learn["learned_memories"]
+            payload["self_improved"] = learn["self_improved"]
+            return payload
 
     @app.post("/api/boards/{board_id}/diff/reject")
     def reject_pending_diff(board_id: str) -> dict[str, Any]:
@@ -1690,6 +2150,7 @@ def create_app(
     def chat_advise(req: AdviseRequest) -> dict[str, Any]:
         from circuiter.agent.advisor import AdvisorMessage, advise_circuit
 
+        uid = _active_user_id()
         current_ir: Optional[CircuitIR] = None
         if req.board_id:
             try:
@@ -1707,8 +2168,39 @@ def create_app(
             history=hist,
             current_ir=current_ir,
             provider_name=req.provider,
+            user_memory_context=_user_memory_context(uid),
         )
-        return res.model_dump()
+        learn = _learn_from_prompt(
+            uid,
+            req.message,
+            kind="advisor",
+            provider=res.provider,
+            thread_id=req.thread_id,
+            board_id=req.board_id,
+            ir=current_ir.model_dump() if current_ir is not None else None,
+            succeeded=True,
+        )
+        out = res.model_dump()
+        out["learned_memories"] = learn["learned_memories"]
+        if req.thread_id:
+            db.add_chat_message(uid, req.thread_id, "user", req.message, board_id=req.board_id, meta={"mode": "advisor"})
+            db.add_chat_message(
+                uid,
+                req.thread_id,
+                "assistant",
+                out.get("reply", ""),
+                board_id=req.board_id,
+                meta={
+                    "mode": "advisor",
+                    "advisor_mode": out.get("mode", "design"),
+                    "board_id": req.board_id,
+                    "questions": out.get("questions", []),
+                    "suggested_prompt": out.get("suggested_prompt", ""),
+                    "ready_to_build": out.get("ready_to_build", True),
+                },
+            )
+            out["thread_id"] = req.thread_id
+        return out
 
     @app.post("/api/boards/{board_id}/export-fab")
     def export_fab(board_id: str) -> dict[str, Any]:
@@ -1815,8 +2307,23 @@ def create_app(
                     run_kicad_checks=has_kicad,
                     trace_logger=logger,
                 )
-                res = agent.design(req.prompt, bdir, max_attempts=3)
+                res = agent.design(
+                    req.prompt,
+                    bdir,
+                    max_attempts=3,
+                    user_memory_context=_user_memory_context(uid),
+                    extra_rag_traces=get_user_rag_trace_paths(ws_root, uid),
+                )
                 if not res.succeeded or res.ir is None or res.pcb_path is None:
+                    _learn_from_prompt(
+                        uid,
+                        req.prompt,
+                        kind="design",
+                        provider=req.provider,
+                        model=req.model or "",
+                        thread_id=req.thread_id,
+                        succeeded=False,
+                    )
                     err = res.attempts[-1].error if res.attempts else "Design generation failed."
                     raise RuntimeError(f"Design failed: {err}")
 
@@ -1868,7 +2375,44 @@ def create_app(
                 }
                 _save_snapshot(board_id, state, f"Initial design: {req.prompt[:60]}")
                 _save_state(board_id, state, uid)
-                return _build_board_payload(board_id, state)
+                erc_errs = int((state.get("erc") or {}).get("error_count") or 0)
+                drc_errs = int((state.get("drc") or {}).get("error_count") or 0)
+                ds_errs = int((state.get("datasheet_report") or {}).get("error_count") or 0)
+                ds_warns = int((state.get("datasheet_report") or {}).get("warning_count") or 0)
+                learn = _learn_from_prompt(
+                    uid,
+                    req.prompt,
+                    kind="design",
+                    provider=res.provider,
+                    model=req.model or "",
+                    thread_id=req.thread_id,
+                    board_id=board_id,
+                    ir=state["ir"],
+                    code=state["builder_code"],
+                    explanation_md=state["explanation_md"],
+                    attempts_used=len(res.attempts) or 1,
+                    succeeded=True,
+                    erc_errors=erc_errs,
+                    drc_errors=drc_errs,
+                    erc_checked=state.get("erc") is not None,
+                    drc_checked=state.get("drc") is not None,
+                    datasheet_errors=ds_errs,
+                    datasheet_warnings=ds_warns,
+                )
+                if req.thread_id:
+                    db.add_chat_message(uid, req.thread_id, "user", req.prompt, board_id=board_id, meta={"mode": "design"})
+                    db.add_chat_message(
+                        uid,
+                        req.thread_id,
+                        "assistant",
+                        state["history"][-1]["text"],
+                        board_id=board_id,
+                        meta={"mode": "design", "board_id": board_id},
+                    )
+                payload = _build_board_payload(board_id, state)
+                payload["learned_memories"] = learn["learned_memories"]
+                payload["self_improved"] = learn["self_improved"]
+                return payload
             finally:
                 _CURRENT_USER_ID.reset(tok)
 

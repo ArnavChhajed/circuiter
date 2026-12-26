@@ -157,18 +157,32 @@ class CircuitAgent:
         out_dir: str | Path,
         *,
         max_attempts: int = 3,
+        user_memory_context: str = "",
+        extra_rag_traces: Optional[list[Path]] = None,
     ) -> AgentRunResult:
         """Design a new circuit from a natural-language prompt and verify it with KiCad."""
         is_local_lora = getattr(self.provider, "provider_name", "") == "local_lora"
         if is_local_lora:
-            user_prompt = f"Design a new PCB:\n\n{prompt}"
+            mem_prefix = f"{user_memory_context}\n\n" if user_memory_context else ""
+            user_prompt = f"{mem_prefix}Design a new PCB:\n\n{prompt}"
         else:
-            rag_ctx = build_rag_context(prompt, top_k=5)
-            board_rag_ctx = build_board_rag_context(prompt, mode="design", top_k=2)
+            effective_prompt = prompt
+            if user_memory_context and getattr(self.provider, "provider_name", "") == "demo":
+                from circuiter.agent.memory import apply_memory_defaults_to_prompt
+
+                effective_prompt = apply_memory_defaults_to_prompt(prompt, user_memory_context)
+            rag_ctx = build_rag_context(effective_prompt, top_k=5)
+            board_rag_ctx = build_board_rag_context(
+                effective_prompt,
+                mode="design",
+                top_k=2,
+                extra_trace_paths=extra_rag_traces,
+            )
             user_prompt = (
-                f"Design a complete, ERC-clean low-voltage PCB for this request:\n{prompt}\n\n"
+                f"Design a complete, ERC-clean low-voltage PCB for this request:\n{effective_prompt}\n\n"
                 "Use built-in verified parts or sub-circuit blocks, add decoupling capacitors and pull-ups where needed, "
                 "and explain every major design choice in simple terms."
+                + (f"\n\n{user_memory_context}" if user_memory_context else "")
                 + (f"\n\n{rag_ctx}" if rag_ctx else "")
                 + (f"\n\n{board_rag_ctx}" if board_rag_ctx else "")
             )
@@ -187,14 +201,17 @@ class CircuitAgent:
         out_dir: str | Path,
         *,
         max_attempts: int = 3,
+        user_memory_context: str = "",
+        extra_rag_traces: Optional[list[Path]] = None,
     ) -> AgentRunResult:
         """Edit an existing CircuitIR from a natural-language instruction and produce a HardwareDiff."""
         is_local_lora = getattr(self.provider, "provider_name", "") == "local_lora"
         if is_local_lora:
             comp_summary = ", ".join(f"{c.ref}:{c.value}" for c in existing_ir.components)
             net_summary = ", ".join(n.name for n in existing_ir.nets)
+            mem_prefix = f"{user_memory_context}\n\n" if user_memory_context else ""
             user_prompt = (
-                f"Edit the existing board (`existing_ir` is pre-loaded):\n"
+                f"{mem_prefix}Edit the existing board (`existing_ir` is pre-loaded):\n"
                 f"Project: {existing_ir.project_name} ({existing_ir.board.width_mm}x{existing_ir.board.height_mm}mm)\n"
                 f"Components: {comp_summary}\n"
                 f"Nets: {net_summary}\n\n"
@@ -203,12 +220,18 @@ class CircuitAgent:
         else:
             existing_summary = existing_ir.model_dump_json(indent=2)
             rag_ctx = build_rag_context(instruction, top_k=4)
-            board_rag_ctx = build_board_rag_context(instruction, mode="edit", top_k=2)
+            board_rag_ctx = build_board_rag_context(
+                instruction,
+                mode="edit",
+                top_k=2,
+                extra_trace_paths=extra_rag_traces,
+            )
             user_prompt = (
                 f"Existing CircuitIR (`existing_ir` is pre-loaded in scope):\n```json\n{existing_summary}\n```\n\n"
                 f"Edit instruction:\n{instruction}\n\n"
                 "Start with `b = CircuitBuilder.from_ir(existing_ir)`, apply only the requested changes, "
                 "add a `b.explain(...)` entry explaining what changed and why, and finish with `ir = b.build()`."
+                + (f"\n\n{user_memory_context}" if user_memory_context else "")
                 + (f"\n\n{rag_ctx}" if rag_ctx else "")
                 + (f"\n\n{board_rag_ctx}" if board_rag_ctx else "")
             )
