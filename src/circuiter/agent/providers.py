@@ -9,6 +9,7 @@ agent -> KiCad -> ERC/DRC -> explanation loop can be tested immediately.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -623,10 +624,23 @@ class LocalLoRAProvider:
         max_new_tokens: int = 1024,
         load_in_4bit: bool = True,
     ) -> None:
-        self.base_model = base_model or os.environ.get(
-            "CIRCUITER_BASE_MODEL", "Qwen/Qwen2.5-Coder-3B-Instruct"
-        )
         self.adapter_path = adapter_path or os.environ.get("CIRCUITER_LORA_ADAPTER")
+        inferred_base: Optional[str] = None
+        if not base_model and self.adapter_path:
+            adapter_cfg_path = Path(self.adapter_path) / "adapter_config.json"
+            if adapter_cfg_path.is_file():
+                try:
+                    cfg_data = json.loads(adapter_cfg_path.read_text(encoding="utf-8"))
+                    cand = cfg_data.get("base_model_name_or_path")
+                    if isinstance(cand, str) and cand.strip():
+                        inferred_base = cand.strip()
+                except (OSError, ValueError):
+                    pass
+        self.base_model = (
+            base_model
+            or inferred_base
+            or os.environ.get("CIRCUITER_BASE_MODEL", "Qwen/Qwen2.5-Coder-3B-Instruct")
+        )
         self.model = (
             f"{self.base_model}+{Path(self.adapter_path).name}"
             if self.adapter_path
