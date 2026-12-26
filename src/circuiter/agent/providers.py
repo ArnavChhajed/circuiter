@@ -633,8 +633,9 @@ class LocalLoRAProvider:
         load_in_4bit: bool = True,
     ) -> None:
         self.adapter_path = adapter_path or os.environ.get("CIRCUITER_LORA_ADAPTER")
+        env_base = os.environ.get("CIRCUITER_BASE_MODEL") or None
         inferred_base: Optional[str] = None
-        if not base_model and self.adapter_path:
+        if not base_model and not env_base and self.adapter_path:
             adapter_cfg_path = Path(self.adapter_path) / "adapter_config.json"
             if adapter_cfg_path.is_file():
                 try:
@@ -646,8 +647,9 @@ class LocalLoRAProvider:
                     pass
         self.base_model = (
             base_model
+            or env_base
             or inferred_base
-            or os.environ.get("CIRCUITER_BASE_MODEL", "Qwen/Qwen2.5-Coder-3B-Instruct")
+            or "Qwen/Qwen2.5-Coder-3B-Instruct"
         )
         self.model = (
             f"{self.base_model}+{Path(self.adapter_path).name}"
