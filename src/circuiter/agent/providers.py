@@ -496,14 +496,17 @@ class DemoProvider:
 
         neg_mounting_matches = list(
             re.finditer(
-                r"\b(?:without|no)\s+(?:(?:m3|corner|mounting)\s+)+holes?"
-                r"(?:\s*(?:or|and|/)\s*(?:(?:m3|corner|mounting)\s+)+holes?)*\b",
+                r"\b(?:without|no|skip|remove|omit)\s+(?:(?:m[234]|corner|mounting|screw)\s+)+holes?"
+                r"(?:\s*(?:or|and|/)\s*(?:(?:m[234]|corner|mounting|screw)\s+)+holes?)*\b",
                 low,
             )
         )
         pos_mounting_matches = [
             m
-            for m in re.finditer(r"\b(?:mounting\s+holes?|m3\s+(?:mounting\s+)?holes?|corner\s+(?:m3\s+)?holes?)\b", low)
+            for m in re.finditer(
+                r"\b(?:mounting\s+holes?|screw\s+holes?|m[234]\s+(?:mounting\s+|corner\s+|screw\s+)?holes?|corner\s+(?:m[234]\s+)?holes?)\b",
+                low,
+            )
             if not any(nm.start() <= m.start() < nm.end() for nm in neg_mounting_matches)
         ]
         last_neg = neg_mounting_matches[-1].end() if neg_mounting_matches else -1

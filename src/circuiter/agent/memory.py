@@ -150,18 +150,17 @@ def apply_memory_defaults_to_prompt(prompt: str, user_memory_context: str) -> st
     if not user_memory_context or not prompt.strip():
         return prompt
     low = prompt.lower()
-    is_mcu_less_board = bool(
+    needs_mcu = bool(
         re.search(
-            r"\b(power\s+breakout|breakout\s+board|power\s+supply|buck\s+converter|ldo\s+breakout|voltage\s+regulator\s+board|power\s+board|5v\s+to\s+3\.3v)\b",
-            low,
-        )
-        and not re.search(
-            r"\b(mcu|microcontroller|sensor|iot|wi-?fi|ble|bluetooth|display|oled|motor|controller|smart|alarm|buzzer|blink|button|relay|timer|logger|servo|neopixel|ws2812|i2c|spi|uart)\b",
+            r"\b(mcu|microcontroller|sensor|iot|wi-?fi|ble|bluetooth|display|oled|motor|controller|smart|alarm|buzzer|blink|timer|logger|servo|neopixel|ws2812|i2c|spi|uart|weather|monitor|tracker|node|dev\s*board|development\s*board)\b",
             low,
         )
     )
     mentions_holes = bool(
-        re.search(r"\b(mounting|corner|screw|m[234])\s*holes?\b|\b(no|without|skip|remove)\s+([a-z0-9-]+\s+)?holes?\b|\bm[234]\b", low)
+        re.search(
+            r"\b(mounting|corner|screw|m[234])\s*holes?\b|\b(no|without|skip|remove|omit)\s+([a-z0-9-]+\s+)?holes?\b|\bm[234]\b",
+            low,
+        )
     )
     additions: list[str] = []
     for raw_line in user_memory_context.splitlines():
@@ -174,16 +173,12 @@ def apply_memory_defaults_to_prompt(prompt: str, user_memory_context: str) -> st
         cat, key, val = m.group(1).strip().lower(), m.group(2).strip().lower(), m.group(3).strip()
         if not val:
             continue
-        if (cat == "mcu" or "mcu" in key) and not is_mcu_less_board and not any(re.search(p, low) for p, _ in _MCU_PATTERNS):
+        if (cat == "mcu" or "mcu" in key) and needs_mcu and not any(re.search(p, low) for p, _ in _MCU_PATTERNS):
             additions.append(f"using {val}")
         elif (cat == "power" or "power" in key) and not any(re.search(p, low) for p, _ in _POWER_PATTERNS):
             additions.append(f"powered by {val}")
-        elif (cat == "mechanical" or "mounting" in key) and not mentions_holes:
-            val_low = val.lower()
-            if "mounting hole" in val_low or "no " in val_low or "without" in val_low:
-                additions.append(val)
-            else:
-                additions.append(f"{val} (mounting holes)")
+        elif (cat == "mechanical" or "mounting" in key or "hole" in key) and not mentions_holes:
+            additions.append(val)
         elif (cat == "stackup" or "layer" in key) and not re.search(r"\b[24][\s-]?layer\b", low):
             additions.append(val)
         elif (cat == "sourcing" or "parts" in key) and not re.search(r"\bjlcpcb\b|\bbasic\s*parts\b|\bextended\s*parts\b", low):

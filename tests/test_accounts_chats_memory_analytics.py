@@ -279,16 +279,26 @@ def test_memory_extraction_defaults_and_unchecked_trace_rejection(tmp_path: Path
     explicit = apply_memory_defaults_to_prompt("Design an RP2040 weather monitor powered by 12V buck without corner holes", ctx)
     assert "ESP32-S3" not in explicit and "USB-C 5V" not in explicit and "M2 corner holes" not in explicit
 
-    # MCU-less power breakout boards do not receive a remembered MCU, while regulated alarms do
+    # MCU-less power boards do not receive a remembered MCU, while regulated alarms do
     breakout = apply_memory_defaults_to_prompt("Design a USB-C 5V to 3.3V power breakout board", ctx)
     assert "ESP32-S3" not in breakout
+    reg_hdr = apply_memory_defaults_to_prompt("Design a standalone 3.3V regulator with an output header", ctx)
+    assert "ESP32-S3" not in reg_hdr
+    pwr_btn = apply_memory_defaults_to_prompt("Design a 5V power board with a push-button switch", ctx)
+    assert "ESP32-S3" not in pwr_btn
     alarm = apply_memory_defaults_to_prompt("Design a 3.3V regulator LED alarm board", ctx)
     assert "ESP32-S3" in alarm
 
-    # Custom screw-hole phrases keep their wording AND include mounting holes so DemoProvider drills them
-    screw_ctx = format_memory_context([{"category": "mechanical", "key": "mounting_holes", "value": "four screw holes"}])
-    screw_prompt = apply_memory_defaults_to_prompt("Design a BME280 weather monitor", screw_ctx)
-    assert "four screw holes" in screw_prompt and "mounting holes" in screw_prompt
+    # Mechanical preferences pass through verbatim without injecting unrequested drilling text
+    mech_ctx = format_memory_context(
+        [
+            {"category": "mechanical", "key": "board_outline", "value": "50 mm square outline"},
+            {"category": "mechanical", "key": "mounting_holes", "value": "Skip screw holes"},
+        ]
+    )
+    mech_prompt = apply_memory_defaults_to_prompt("Design a BME280 weather monitor", mech_ctx)
+    assert "50 mm square outline" in mech_prompt and "Skip screw holes" in mech_prompt
+    assert "(mounting holes)" not in mech_prompt
 
     # Builds without KiCad ERC/DRC reports are rejected from verified self-improvement
     skipped = record_verified_self_improvement(
