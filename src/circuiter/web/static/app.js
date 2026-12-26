@@ -2477,8 +2477,13 @@ function resetWorkspaceUI() {
     }
   });
 
-  // Pre-fill prompt input when launched from a landing-page demo card (/studio?prompt=...)
-  const urlPrompt = new URLSearchParams(window.location.search).get("prompt");
+  // Pre-fill prompt input when launched from landing page (sessionStorage for custom drafts, ?prompt= for demo cards)
+  let pendingPrompt = "";
+  try {
+    pendingPrompt = sessionStorage.getItem("circuiter_pending_prompt") || "";
+    if (pendingPrompt) sessionStorage.removeItem("circuiter_pending_prompt");
+  } catch {}
+  const urlPrompt = pendingPrompt || new URLSearchParams(window.location.search).get("prompt");
   if (urlPrompt && $("prompt-input")) {
     $("prompt-input").value = urlPrompt;
     $("prompt-input").focus();

@@ -701,10 +701,9 @@
         Describe a circuit in plain English. Circuiter plans the architecture with you, sources real JLCPCB parts, generates deterministic KiCad 8 schematics and routed PCBs, and verifies 0 ERC &amp; 0 DRC before export.
       </p>
 
-      <form class="prompt-shell" id="hero-prompt-form" action="/studio" method="get">
+      <form class="prompt-shell" id="hero-prompt-form">
         <input
           type="text"
-          name="prompt"
           id="hero-prompt-input"
           placeholder="e.g. USB-C ESP32-C3 weather board with BME280, OLED header, and M3 mounting holes..."
           autocomplete="off"
@@ -1005,15 +1004,20 @@ Authorization: Bearer <span class="c-gold">circ_...</span></pre>
       }
     }).catch(() => {});
 
-    // Quick prompt chips fill & launch Studio
+    // Launch Studio via sessionStorage so custom drafts never leak into URLs / HTTP access logs
+    const launchWithPrompt = (text) => {
+      const trimmed = (text || "").trim();
+      try {
+        if (trimmed) sessionStorage.setItem("circuiter_pending_prompt", trimmed);
+      } catch {}
+      window.location.href = "/studio";
+    };
+    document.getElementById("hero-prompt-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      launchWithPrompt(document.getElementById("hero-prompt-input")?.value || "");
+    });
     document.querySelectorAll(".quick-chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        const input = document.getElementById("hero-prompt-input");
-        if (input) {
-          input.value = chip.dataset.prompt || "";
-          document.getElementById("hero-prompt-form")?.submit();
-        }
-      });
+      chip.addEventListener("click", () => launchWithPrompt(chip.dataset.prompt || ""));
     });
 
     // Subtle cursor-tracking gold spotlight on Bento cards
