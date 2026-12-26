@@ -651,11 +651,11 @@ class LocalLoRAProvider:
 
         has_cuda = torch.cuda.is_available()
         tok_src = self.adapter_path if (self.adapter_path and Path(self.adapter_path).is_dir()) else self.base_model
-        self._tokenizer = AutoTokenizer.from_pretrained(tok_src, trust_remote_code=True)
+        self._tokenizer = AutoTokenizer.from_pretrained(tok_src, trust_remote_code=False)
         if self._tokenizer.pad_token is None:
             self._tokenizer.pad_token = self._tokenizer.eos_token
 
-        load_kwargs: dict[str, Any] = {"trust_remote_code": True}
+        load_kwargs: dict[str, Any] = {"trust_remote_code": False}
         if has_cuda and self.load_in_4bit:
             use_bf16 = torch.cuda.get_device_capability(0)[0] >= 8
             compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
