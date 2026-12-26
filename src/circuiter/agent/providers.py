@@ -497,7 +497,7 @@ class DemoProvider:
         neg_mounting_matches = list(
             re.finditer(
                 r"\b(?:without|no|skip|remove|omit)\s+(?:(?:any|the|four|4)\s+)?(?:(?:m[234]|corner|mounting|screw)\s+)+holes?"
-                r"(?:\s*(?:or|and|/)\s*(?:(?:any|the|four|4)\s+)?(?:(?:m[234]|corner|mounting|screw)\s+)+holes?)*\b",
+                r"(?:\s*(?:or|and|/)\s*(?:(?:m[234]|corner|mounting|screw)\s+)+holes?)*\b",
                 low,
             )
         )
