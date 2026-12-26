@@ -368,9 +368,9 @@ async function loadCostAndPrefab(boardId) {
           </div>
           <p class="muted" style="margin-top:8px;font-size:11px;">
             PCB Fab: $${Number(c.pcb_fab_usd || 0).toFixed(2)} &middot;
-            Parts (${c.quantity}x): $${Number(c.bom_parts_total_usd || 0).toFixed(2)} &middot;
-            Assembly + Feeder Fees: $${Number((c.assembly_setup_usd || 0) + (c.extended_feeder_fees_usd || 0)).toFixed(2)}
-            (${c.basic_part_count || 0} Basic, ${c.extended_part_count || 0} Extended)
+            Parts (${c.quantity}x): $${Number(c.parts_total_usd || 0).toFixed(2)} &middot;
+            Assembly + Feeder Fees: $${Number((c.smt_setup_usd || 0) + (c.smt_joints_usd || 0) + (c.extended_feeder_fees_usd || 0)).toFixed(2)}
+            (${c.basic_part_types || 0} Basic, ${c.extended_part_types || 0} Extended)
           </p>
         </div>`;
     } catch {
@@ -389,8 +389,8 @@ async function loadCostAndPrefab(boardId) {
         return `<div class="prefab-item">
           <span class="prefab-badge ${cls}">${escapeHtml(ch.status)}</span>
           <div>
-            <div class="decision-title">${escapeHtml(ch.name)}</div>
-            <div class="decision-body">${escapeHtml(ch.message)}</div>
+            <div class="decision-title">${escapeHtml(ch.title)}</div>
+            <div class="decision-body">${escapeHtml(ch.detail)}</div>
           </div>
         </div>`;
       }).join("");
@@ -401,7 +401,7 @@ async function loadCostAndPrefab(boardId) {
             <span class="prefab-badge ${badgeCls}">${badgeTxt}</span>
           </div>
           <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
-            ${pf.pass_count} passed &middot; ${pf.warn_count} warnings &middot; ${pf.fail_count} failed
+            ${pf.passed_count} passed &middot; ${pf.warn_count} warnings &middot; ${pf.fail_count} failed
           </p>
           ${rows}
         </div>`;
