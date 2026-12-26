@@ -1307,38 +1307,13 @@ class DatabaseStore:
         """Atomically record a token-usage event and decrement trial or credit balance."""
         now = _utc_now()
         charged_cents = 0 if used_free_trial else max(0, int(cost_cents))
+        actual_charged_cents = 0
         is_build = kind in {"design", "edit"}
         is_advisor = kind == "advisor"
         with self._lock:
             conn = self._connect()
             try:
                 cur = conn.cursor()
-                cur.execute(
-                    self._sql(
-                        """
-                        INSERT INTO usage_ledger
-                        (user_id, kind, board_id, prompt_preview, input_tokens, output_tokens,
-                         total_tokens, complexity_tier, cost_cents, used_free_trial,
-                         provider, model, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """
-                    ),
-                    (
-                        user_id,
-                        kind,
-                        board_id,
-                        (prompt_preview or "")[:240],
-                        max(0, int(input_tokens)),
-                        max(0, int(output_tokens)),
-                        max(0, int(total_tokens)),
-                        complexity_tier,
-                        charged_cents,
-                        1 if used_free_trial else 0,
-                        provider,
-                        model,
-                        now,
-                    ),
-                )
                 if used_free_trial:
                     if is_build:
                         cur.execute(
@@ -1366,20 +1341,50 @@ class DatabaseStore:
                         )
                 else:
                     cur.execute(
+                        self._sql("SELECT credit_balance_cents FROM users WHERE id = ?"),
+                        (user_id,),
+                    )
+                    bal_row = cur.fetchone()
+                    current_bal = int(bal_row["credit_balance_cents"]) if bal_row is not None else 0
+                    actual_charged_cents = min(max(0, current_bal), charged_cents)
+                    cur.execute(
                         self._sql(
                             """
                             UPDATE users
-                            SET credit_balance_cents = CASE
-                                    WHEN credit_balance_cents >= ? THEN credit_balance_cents - ?
-                                    ELSE 0
-                                END,
+                            SET credit_balance_cents = credit_balance_cents - ?,
                                 total_tokens_used = total_tokens_used + ?,
                                 total_spent_cents = total_spent_cents + ?
                             WHERE id = ?
                             """
                         ),
-                        (charged_cents, charged_cents, max(0, int(total_tokens)), charged_cents, user_id),
+                        (actual_charged_cents, max(0, int(total_tokens)), actual_charged_cents, user_id),
                     )
+                cur.execute(
+                    self._sql(
+                        """
+                        INSERT INTO usage_ledger
+                        (user_id, kind, board_id, prompt_preview, input_tokens, output_tokens,
+                         total_tokens, complexity_tier, cost_cents, used_free_trial,
+                         provider, model, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """
+                    ),
+                    (
+                        user_id,
+                        kind,
+                        board_id,
+                        (prompt_preview or "")[:240],
+                        max(0, int(input_tokens)),
+                        max(0, int(output_tokens)),
+                        max(0, int(total_tokens)),
+                        complexity_tier,
+                        actual_charged_cents,
+                        1 if used_free_trial else 0,
+                        provider,
+                        model,
+                        now,
+                    ),
+                )
                 conn.commit()
             finally:
                 conn.close()
@@ -1389,7 +1394,7 @@ class DatabaseStore:
             "output_tokens": max(0, int(output_tokens)),
             "total_tokens": max(0, int(total_tokens)),
             "complexity_tier": complexity_tier,
-            "cost_cents": charged_cents,
+            "cost_cents": actual_charged_cents,
             "used_free_trial": used_free_trial,
             "created_at": now,
         }
@@ -1553,6 +1558,10 @@ class DatabaseStore:
                 if row is None:
                     return None
                 rec = dict(row)
+                if rec.get("method") != "zelle":
+                    raise ValueError(
+                        "Only Zelle payment requests can be manually approved; Stripe payments are verified via webhooks."
+                    )
                 if rec["status"] == "approved":
                     return rec
                 if rec["status"] not in {"pending", "submitted"}:
@@ -1598,6 +1607,8 @@ class DatabaseStore:
                 if row is None:
                     return None
                 rec = dict(row)
+                if rec.get("method") != "zelle":
+                    raise ValueError("Only Zelle payment requests can be manually rejected.")
                 if rec["status"] == "approved":
                     raise ValueError("Cannot reject an already-approved payment.")
                 note = reason.strip()[:240] or rec.get("confirmation_note") or ""

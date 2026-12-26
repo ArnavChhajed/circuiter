@@ -256,7 +256,7 @@ def stripe_config() -> dict[str, Any]:
     secret_key = os.environ.get("STRIPE_SECRET_KEY", "").strip()
     webhook_secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()
     return {
-        "configured": bool(secret_key),
+        "configured": bool(secret_key and webhook_secret),
         "webhook_configured": bool(webhook_secret),
     }
 
@@ -272,8 +272,11 @@ def create_stripe_checkout_session(
 ) -> dict[str, Any]:
     """Create a one-time Stripe Checkout Session for prepaid Circuiter credits via httpx."""
     secret_key = os.environ.get("STRIPE_SECRET_KEY", "").strip()
-    if not secret_key:
-        raise ValueError("Stripe is not configured on this server (set STRIPE_SECRET_KEY).")
+    webhook_secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()
+    if not secret_key or not webhook_secret:
+        raise ValueError(
+            "Stripe is not fully configured on this server (set both STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET)."
+        )
     if amount_cents < MIN_TOPUP_CENTS or amount_cents > MAX_TOPUP_CENTS:
         raise ValueError(
             f"Top-up amount must be between ${MIN_TOPUP_CENTS / 100:.2f} and ${MAX_TOPUP_CENTS / 100:.2f}."

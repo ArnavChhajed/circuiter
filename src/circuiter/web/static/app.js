@@ -336,10 +336,10 @@ async function loadOwnerAnalytics() {
             <td><span class="memory-tag">${escapeHtml(p.status)}</span></td>
             <td>
               ${
-                p.status === "pending" || p.status === "submitted"
+                p.method === "zelle" && (p.status === "pending" || p.status === "submitted")
                   ? `<button class="btn btn-xs btn-primary btn-approve-pay" data-payid="${escapeHtml(p.id)}">Approve</button>
                      <button class="btn btn-xs btn-ghost btn-reject-pay" data-payid="${escapeHtml(p.id)}">Reject</button>`
-                  : `<span class="muted">${escapeHtml(p.reviewed_by || "—")}</span>`
+                  : `<span class="muted">${escapeHtml(p.reviewed_by || (p.method === "stripe" ? "Stripe webhook" : "—"))}</span>`
               }
             </td>
           </tr>`
@@ -446,7 +446,8 @@ async function loadOwnerAnalytics() {
     box.querySelectorAll(".btn-reject-pay").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const pid = btn.dataset.payid;
-        const reason = prompt("Optional rejection reason (e.g. transfer not found):", "") || "";
+        const reason = prompt("Optional rejection reason (e.g. transfer not found):", "");
+        if (reason === null) return;
         btn.disabled = true;
         try {
           await apiFetch(`/api/admin/billing/payments/${encodeURIComponent(pid)}/reject`, {

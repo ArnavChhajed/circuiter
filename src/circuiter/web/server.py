@@ -1027,26 +1027,76 @@ def create_app(
             "total_spent_usd": round(spent / 100.0, 2),
         }
 
-    def _enforce_billing_quota(uid: str, kind: str) -> dict[str, Any]:
+    _billing_lock = threading.RLock()
+    _inflight_trial_builds: dict[str, int] = {}
+    _inflight_trial_advisor: dict[str, int] = {}
+    _inflight_paid_cents: dict[str, int] = {}
+
+    def _reserve_billing_quota(uid: str, kind: str) -> dict[str, Any]:
         if uid == LOCAL_USER_ID:
-            return {"allowed": True, "use_free_trial": True}
-        st = db.get_user_billing_state(uid)
-        if not st.get("exists"):
-            return {"allowed": True, "use_free_trial": True}
-        q = evaluate_quota(st, kind=kind)  # type: ignore[arg-type]
-        if not q["allowed"]:
-            raise HTTPException(
-                status_code=402,
-                detail={
-                    "message": q["reason"],
-                    "pricing_url": "/pricing",
-                    "kind": kind,
-                    "trial_builds_remaining": q["trial_builds_remaining"],
-                    "trial_advisor_remaining": q["trial_advisor_remaining"],
-                    "credit_balance_cents": q["credit_balance_cents"],
-                },
-            )
-        return q
+            return {"allowed": True, "use_free_trial": True, "reserved": False, "kind": kind, "min_cents": 0}
+        with _billing_lock:
+            st = db.get_user_billing_state(uid)
+            if not st.get("exists"):
+                return {"allowed": True, "use_free_trial": True, "reserved": False, "kind": kind, "min_cents": 0}
+            eff = {
+                **st,
+                "trial_builds_used": int(st["trial_builds_used"]) + _inflight_trial_builds.get(uid, 0),
+                "trial_advisor_used": int(st["trial_advisor_used"]) + _inflight_trial_advisor.get(uid, 0),
+                "credit_balance_cents": max(0, int(st["credit_balance_cents"]) - _inflight_paid_cents.get(uid, 0)),
+            }
+            q = evaluate_quota(eff, kind=kind)  # type: ignore[arg-type]
+            if not q["allowed"]:
+                raise HTTPException(
+                    status_code=402,
+                    detail={
+                        "message": q["reason"],
+                        "pricing_url": "/pricing",
+                        "kind": kind,
+                        "trial_builds_remaining": q["trial_builds_remaining"],
+                        "trial_advisor_remaining": q["trial_advisor_remaining"],
+                        "credit_balance_cents": q["credit_balance_cents"],
+                    },
+                )
+            use_trial = bool(q.get("use_free_trial"))
+            min_cents = int(q.get("required_min_cents") or 0)
+            if use_trial:
+                if kind == "advisor":
+                    _inflight_trial_advisor[uid] = _inflight_trial_advisor.get(uid, 0) + 1
+                else:
+                    _inflight_trial_builds[uid] = _inflight_trial_builds.get(uid, 0) + 1
+            else:
+                _inflight_paid_cents[uid] = _inflight_paid_cents.get(uid, 0) + min_cents
+            return {**q, "reserved": True, "kind": kind, "min_cents": min_cents}
+
+    def _release_billing_quota(uid: str, reservation: Optional[dict[str, Any]]) -> None:
+        if not reservation or not reservation.get("reserved") or uid == LOCAL_USER_ID:
+            return
+        with _billing_lock:
+            if not reservation.get("reserved"):
+                return
+            reservation["reserved"] = False
+            kind = str(reservation.get("kind") or "design")
+            if reservation.get("use_free_trial"):
+                if kind == "advisor":
+                    cur = _inflight_trial_advisor.get(uid, 0) - 1
+                    if cur <= 0:
+                        _inflight_trial_advisor.pop(uid, None)
+                    else:
+                        _inflight_trial_advisor[uid] = cur
+                else:
+                    cur = _inflight_trial_builds.get(uid, 0) - 1
+                    if cur <= 0:
+                        _inflight_trial_builds.pop(uid, None)
+                    else:
+                        _inflight_trial_builds[uid] = cur
+            else:
+                min_cents = int(reservation.get("min_cents") or 0)
+                cur = _inflight_paid_cents.get(uid, 0) - min_cents
+                if cur <= 0:
+                    _inflight_paid_cents.pop(uid, None)
+                else:
+                    _inflight_paid_cents[uid] = cur
 
     def _record_billing_usage(
         uid: str,
@@ -1061,6 +1111,7 @@ def create_app(
         attempts: int = 1,
         component_count: int = 0,
         layers: int = 2,
+        reservation: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         rated = calculate_token_cost_cents(
             input_tokens,
@@ -1078,23 +1129,28 @@ def create_app(
                 "charged_usd": 0.0,
                 "summary": _billing_summary_for_user(uid),
             }
-        st = db.get_user_billing_state(uid)
-        q = evaluate_quota(st, kind=kind)  # type: ignore[arg-type]
-        use_trial = bool(q.get("use_free_trial"))
-        rec = db.record_usage_charge(
-            uid,
-            kind=kind,
-            board_id=board_id,
-            prompt_preview=prompt_preview,
-            input_tokens=rated["input_tokens"],
-            output_tokens=rated["output_tokens"],
-            total_tokens=rated["total_tokens"],
-            complexity_tier=rated["complexity_tier"],
-            cost_cents=rated["cost_cents"],
-            used_free_trial=use_trial,
-            provider=provider,
-            model=model,
-        )
+        with _billing_lock:
+            if reservation is not None and reservation.get("reserved"):
+                use_trial = bool(reservation.get("use_free_trial"))
+            else:
+                st = db.get_user_billing_state(uid)
+                q = evaluate_quota(st, kind=kind)  # type: ignore[arg-type]
+                use_trial = bool(q.get("use_free_trial"))
+            rec = db.record_usage_charge(
+                uid,
+                kind=kind,
+                board_id=board_id,
+                prompt_preview=prompt_preview,
+                input_tokens=rated["input_tokens"],
+                output_tokens=rated["output_tokens"],
+                total_tokens=rated["total_tokens"],
+                complexity_tier=rated["complexity_tier"],
+                cost_cents=rated["cost_cents"],
+                used_free_trial=use_trial,
+                provider=provider,
+                model=model,
+            )
+            _release_billing_quota(uid, reservation)
         return {
             **rated,
             "used_free_trial": use_trial,
@@ -1478,14 +1534,15 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Malformed webhook JSON.") from exc
         etype = str(event.get("type") or "")
-        if etype == "checkout.session.completed":
+        if etype in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
             obj = (event.get("data") or {}).get("object") or {}
             session_id = str(obj.get("id") or "")
             payment_status = str(obj.get("payment_status") or "")
             meta = obj.get("metadata") or {}
             uid = str(meta.get("user_id") or obj.get("client_reference_id") or "")
             amount_cents = int(obj.get("amount_total") or meta.get("amount_cents") or 0)
-            if payment_status == "paid" and uid and session_id and amount_cents > 0:
+            is_settled = etype == "checkout.session.async_payment_succeeded" or payment_status == "paid"
+            if is_settled and uid and session_id and amount_cents > 0:
                 rec, credited = db.credit_stripe_payment(
                     uid,
                     amount_cents=amount_cents,
@@ -1583,7 +1640,18 @@ def create_app(
     @app.post("/api/design")
     def design_board(req: DesignRequest) -> dict[str, Any]:
         uid = _active_user_id()
-        _enforce_billing_quota(uid, "design")
+        reservation = _reserve_billing_quota(uid, "design")
+        try:
+            return _run_design_board(uid, req, reservation=reservation)
+        finally:
+            _release_billing_quota(uid, reservation)
+
+    def _run_design_board(
+        uid: str,
+        req: DesignRequest,
+        *,
+        reservation: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         board_id = uuid.uuid4().hex[:12]
         bdir = _board_dir(board_id)
         bdir.mkdir(parents=True, exist_ok=True)
@@ -1716,6 +1784,7 @@ def create_app(
             attempts=len(res.attempts) or 1,
             component_count=len(res.ir.components),
             layers=res.ir.board.layers,
+            reservation=reservation,
         )
         payload["self_improved"] = learn["self_improved"]
         return payload
@@ -1916,7 +1985,19 @@ def create_app(
     @app.post("/api/boards/{board_id}/edit")
     def edit_board(board_id: str, req: EditRequest) -> dict[str, Any]:
         uid = _active_user_id()
-        _enforce_billing_quota(uid, "edit")
+        reservation = _reserve_billing_quota(uid, "edit")
+        try:
+            return _run_edit_board(uid, board_id, req, reservation=reservation)
+        finally:
+            _release_billing_quota(uid, reservation)
+
+    def _run_edit_board(
+        uid: str,
+        board_id: str,
+        req: EditRequest,
+        *,
+        reservation: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         with _board_lock(board_id):
             prev_state = _load_state(board_id)
             before_ir = CircuitIR.model_validate(prev_state["ir"])
@@ -2012,6 +2093,7 @@ def create_app(
                     attempts=len(res.attempts) or 1,
                     component_count=len(res.ir.components),
                     layers=res.ir.board.layers,
+                    reservation=reservation,
                 )
                 return staged_payload
 
@@ -2113,6 +2195,7 @@ def create_app(
                 attempts=len(res.attempts) or 1,
                 component_count=len(res.ir.components),
                 layers=res.ir.board.layers,
+                reservation=reservation,
             )
             return payload
 
@@ -2489,73 +2572,77 @@ def create_app(
         from circuiter.agent.advisor import AdvisorMessage, advise_circuit
 
         uid = _active_user_id()
-        _enforce_billing_quota(uid, "advisor")
-        current_ir: Optional[CircuitIR] = None
-        if req.board_id:
-            try:
-                st = _load_state(req.board_id)
-                current_ir = CircuitIR.model_validate(st["ir"])
-            except HTTPException:
-                current_ir = None
-        hist = [
-            AdvisorMessage(role=str(m.get("role", "user")), text=str(m.get("text", "")))
-            for m in req.history[-12:]
-            if isinstance(m, dict) and m.get("text")
-        ]
-        res = advise_circuit(
-            req.message,
-            history=hist,
-            current_ir=current_ir,
-            provider_name=req.provider,
-            user_memory_context=_user_memory_context(uid),
-        )
-        learn = _learn_from_prompt(
-            uid,
-            req.message,
-            kind="advisor",
-            provider=res.provider,
-            thread_id=req.thread_id,
-            board_id=req.board_id,
-            ir=current_ir.model_dump() if current_ir is not None else None,
-            succeeded=True,
-        )
-        out = res.model_dump()
-        out["learned_memories"] = learn["learned_memories"]
-        adv_in_tok = estimate_text_tokens(req.message) + sum(estimate_text_tokens(m.text) for m in hist) + 350
-        adv_out_tok = estimate_text_tokens(str(out.get("reply") or "")) + estimate_text_tokens(
-            json.dumps(out.get("questions") or [])
-        )
-        out["billing"] = _record_billing_usage(
-            uid,
-            kind="advisor",
-            board_id=req.board_id,
-            prompt_preview=req.message,
-            input_tokens=adv_in_tok,
-            output_tokens=adv_out_tok,
-            provider=res.provider,
-            model=getattr(res, "model", "") or "",
-            component_count=len(current_ir.components) if current_ir is not None else 0,
-            layers=current_ir.board.layers if current_ir is not None else 2,
-        )
-        if req.thread_id:
-            db.add_chat_message(uid, req.thread_id, "user", req.message, board_id=req.board_id, meta={"mode": "advisor"})
-            db.add_chat_message(
-                uid,
-                req.thread_id,
-                "assistant",
-                out.get("reply", ""),
-                board_id=req.board_id,
-                meta={
-                    "mode": "advisor",
-                    "advisor_mode": out.get("mode", "design"),
-                    "board_id": req.board_id,
-                    "questions": out.get("questions", []),
-                    "suggested_prompt": out.get("suggested_prompt", ""),
-                    "ready_to_build": out.get("ready_to_build", True),
-                },
+        reservation = _reserve_billing_quota(uid, "advisor")
+        try:
+            current_ir: Optional[CircuitIR] = None
+            if req.board_id:
+                try:
+                    st = _load_state(req.board_id)
+                    current_ir = CircuitIR.model_validate(st["ir"])
+                except HTTPException:
+                    current_ir = None
+            hist = [
+                AdvisorMessage(role=str(m.get("role", "user")), text=str(m.get("text", "")))
+                for m in req.history[-12:]
+                if isinstance(m, dict) and m.get("text")
+            ]
+            res = advise_circuit(
+                req.message,
+                history=hist,
+                current_ir=current_ir,
+                provider_name=req.provider,
+                user_memory_context=_user_memory_context(uid),
             )
-            out["thread_id"] = req.thread_id
-        return out
+            learn = _learn_from_prompt(
+                uid,
+                req.message,
+                kind="advisor",
+                provider=res.provider,
+                thread_id=req.thread_id,
+                board_id=req.board_id,
+                ir=current_ir.model_dump() if current_ir is not None else None,
+                succeeded=True,
+            )
+            out = res.model_dump()
+            out["learned_memories"] = learn["learned_memories"]
+            adv_in_tok = estimate_text_tokens(req.message) + sum(estimate_text_tokens(m.text) for m in hist) + 350
+            adv_out_tok = estimate_text_tokens(str(out.get("reply") or "")) + estimate_text_tokens(
+                json.dumps(out.get("questions") or [])
+            )
+            out["billing"] = _record_billing_usage(
+                uid,
+                kind="advisor",
+                board_id=req.board_id,
+                prompt_preview=req.message,
+                input_tokens=adv_in_tok,
+                output_tokens=adv_out_tok,
+                provider=res.provider,
+                model=getattr(res, "model", "") or "",
+                component_count=len(current_ir.components) if current_ir is not None else 0,
+                layers=current_ir.board.layers if current_ir is not None else 2,
+                reservation=reservation,
+            )
+            if req.thread_id:
+                db.add_chat_message(uid, req.thread_id, "user", req.message, board_id=req.board_id, meta={"mode": "advisor"})
+                db.add_chat_message(
+                    uid,
+                    req.thread_id,
+                    "assistant",
+                    out.get("reply", ""),
+                    board_id=req.board_id,
+                    meta={
+                        "mode": "advisor",
+                        "advisor_mode": out.get("mode", "design"),
+                        "board_id": req.board_id,
+                        "questions": out.get("questions", []),
+                        "suggested_prompt": out.get("suggested_prompt", ""),
+                        "ready_to_build": out.get("ready_to_build", True),
+                    },
+                )
+                out["thread_id"] = req.thread_id
+            return out
+        finally:
+            _release_billing_quota(uid, reservation)
 
     @app.post("/api/boards/{board_id}/export-fab")
     def export_fab(board_id: str) -> dict[str, Any]:
@@ -2645,7 +2732,7 @@ def create_app(
     @app.post("/api/jobs/design", status_code=202)
     def submit_design_job(req: DesignRequest) -> dict[str, Any]:
         uid = _active_user_id()
-        _enforce_billing_quota(uid, "design")
+        reservation = _reserve_billing_quota(uid, "design")
 
         def _worker(progress: ProgressFn) -> dict[str, Any]:
             tok = _CURRENT_USER_ID.set(uid)
@@ -2780,9 +2867,11 @@ def create_app(
                     attempts=len(res.attempts) or 1,
                     component_count=len(res.ir.components),
                     layers=res.ir.board.layers,
+                    reservation=reservation,
                 )
                 return payload
             finally:
+                _release_billing_quota(uid, reservation)
                 _CURRENT_USER_ID.reset(tok)
 
         job = jobs.submit(user_id=uid, kind="design", fn=_worker, initial_message="Queued board design")
@@ -2796,18 +2885,19 @@ def create_app(
     @app.post("/api/jobs/boards/{board_id}/edit", status_code=202)
     def submit_edit_job(board_id: str, req: EditRequest) -> dict[str, Any]:
         uid = _active_user_id()
-        _enforce_billing_quota(uid, "edit")
-        # Verify board exists and belongs to current user before queueing
+        # Verify board exists and belongs to current user before reserving quota or queueing
         _load_state(board_id, uid)
+        reservation = _reserve_billing_quota(uid, "edit")
 
         def _worker(progress: ProgressFn) -> dict[str, Any]:
             tok = _CURRENT_USER_ID.set(uid)
             try:
                 progress(20, "editing", "Applying edit instruction and computing hardware diff...")
-                payload = edit_board(board_id, req)
+                payload = _run_edit_board(uid, board_id, req, reservation=reservation)
                 progress(92, "finalizing", "Finalizing updated board artifacts...")
                 return payload
             finally:
+                _release_billing_quota(uid, reservation)
                 _CURRENT_USER_ID.reset(tok)
 
         job = jobs.submit(
@@ -2873,9 +2963,53 @@ def create_app(
     @app.post("/mcp")
     def mcp_rpc(payload: dict[str, Any]) -> Any:
         uid = _active_user_id()
-        resp = _get_mcp_server(uid).handle_jsonrpc(payload)
-        if resp is None:
-            return {"status": "accepted"}
-        return resp
+        method = str(payload.get("method") or "")
+        params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+        tool_name = str(params.get("name") or "") if method == "tools/call" else ""
+        billable_kind = (
+            "design" if tool_name == "design_board" else ("edit" if tool_name == "edit_board" else None)
+        )
+        reservation: Optional[dict[str, Any]] = None
+        if billable_kind is not None:
+            try:
+                reservation = _reserve_billing_quota(uid, billable_kind)
+            except HTTPException as exc:
+                if exc.status_code == 402:
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": payload.get("id"),
+                        "error": {
+                            "code": -32002,
+                            "message": (
+                                exc.detail.get("message")
+                                if isinstance(exc.detail, dict)
+                                else str(exc.detail)
+                            ),
+                            "data": exc.detail,
+                        },
+                    }
+                raise
+        try:
+            resp = _get_mcp_server(uid).handle_jsonrpc(payload)
+            if billable_kind is not None and isinstance(resp, dict) and "error" not in resp:
+                args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+                prompt_text = str(args.get("prompt") or args.get("instruction") or tool_name)
+                result_text = json.dumps(resp.get("result") or {})
+                _record_billing_usage(
+                    uid,
+                    kind=billable_kind,
+                    board_id=str(args.get("board_id") or "") or None,
+                    prompt_preview=prompt_text,
+                    input_tokens=estimate_text_tokens(prompt_text) + 1200,
+                    output_tokens=estimate_text_tokens(result_text),
+                    provider=str(args.get("provider") or "demo"),
+                    model=str(args.get("model") or ""),
+                    reservation=reservation,
+                )
+            if resp is None:
+                return {"status": "accepted"}
+            return resp
+        finally:
+            _release_billing_quota(uid, reservation)
 
     return app

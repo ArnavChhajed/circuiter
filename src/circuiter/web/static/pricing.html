@@ -551,6 +551,29 @@
       $("s-tokens").textContent = Number(b.total_tokens_used || 0).toLocaleString();
     }
 
+    function openZelleForm(payment) {
+      if (!payment) return;
+      state.activeZellePaymentId = payment.id;
+      $("zelle-ref-code").textContent = payment.reference_code;
+      const z = (state.pricing && state.pricing.zelle) || {};
+      $("zelle-recipient").textContent = z.recipient || "(Owner: set CIRCUITER_ZELLE_RECIPIENT)";
+      $("zelle-name").textContent = z.recipient_name || "Circuiter";
+      $("zelle-amount").textContent = fmtUsd(payment.amount_cents);
+      $("zelle-active-box").classList.remove("hidden");
+      document.querySelectorAll(".pay-tab").forEach((b) => b.classList.toggle("active", b.dataset.pay === "zelle"));
+      document.querySelectorAll(".pay-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-zelle"));
+    }
+
+    function readValidatedTopupCents() {
+      const raw = $("custom-usd").value.trim();
+      if (!raw) return 0;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return 0;
+      const cents = Math.round(num * 100);
+      if (cents < 500 || cents > 50000) return 0;
+      return cents;
+    }
+
     function renderTables(payments, usage) {
       if (payments && payments.length) {
         $("sec-payments").classList.remove("hidden");
@@ -560,10 +583,30 @@
             <td class="mono">${esc(p.method.toUpperCase())}</td>
             <td class="mono">${fmtUsd(p.amount_cents)}</td>
             <td><span class="pill ${esc(p.status)}">${esc(p.status)}</span></td>
-            <td>${esc(p.sender_name || "—")}${p.confirmation_note ? " · " + esc(p.confirmation_note) : ""}</td>
+            <td>
+              ${esc(p.sender_name || "—")}${p.confirmation_note ? " · " + esc(p.confirmation_note) : ""}
+              ${
+                p.method === "zelle" && p.status === "pending"
+                  ? ` <button class="btn btn-ghost btn-resume-zelle" data-pid="${esc(p.id)}" type="button" style="padding:3px 8px;font-size:11px;margin-left:6px;">Confirm Transfer</button>`
+                  : ""
+              }
+            </td>
             <td class="muted">${esc((p.created_at || "").slice(0, 16).replace("T", " "))}</td>
           </tr>
         `).join("");
+        document.querySelectorAll(".btn-resume-zelle").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const p = payments.find((x) => x.id === btn.dataset.pid);
+            if (p) {
+              openZelleForm(p);
+              $("zelle-active-box").scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }
+          });
+        });
+        if (!state.activeZellePaymentId) {
+          const pendingZelle = payments.find((p) => p.method === "zelle" && p.status === "pending");
+          if (pendingZelle) openZelleForm(pendingZelle);
+        }
       }
       if (usage && usage.length) {
         $("sec-usage").classList.remove("hidden");
@@ -608,12 +651,10 @@
     }
 
     $("custom-usd").addEventListener("input", () => {
-      const v = Math.round(Number($("custom-usd").value || 0) * 100);
-      if (v >= 500 && v <= 50000) {
-        state.selectedCents = v;
-        state.selectedPackName = `Circuiter Credits (${fmtUsd(v)})`;
-        renderPacks();
-      }
+      const v = readValidatedTopupCents();
+      state.selectedCents = v;
+      state.selectedPackName = v ? `Circuiter Credits (${fmtUsd(v)})` : "";
+      renderPacks();
     });
 
     document.querySelectorAll(".pay-tab").forEach((btn) => {
@@ -630,6 +671,12 @@
         window.location.href = "/studio?auth=login";
         return;
       }
+      const cents = readValidatedTopupCents();
+      if (!cents) {
+        showBanner("Enter a valid top-up amount between $5 and $500 USD.", "warn");
+        return;
+      }
+      state.selectedCents = cents;
       const btn = $("btn-stripe-pay");
       btn.disabled = true;
       btn.textContent = "Creating Stripe Checkout...";
@@ -637,7 +684,7 @@
         const res = await fetch("/api/billing/stripe/checkout", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ amount_cents: state.selectedCents, pack_name: state.selectedPackName }),
+          body: JSON.stringify({ amount_cents: cents, pack_name: state.selectedPackName || `Circuiter Credits (${fmtUsd(cents)})` }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Stripe checkout unavailable.");
@@ -654,22 +701,24 @@
         window.location.href = "/studio?auth=login";
         return;
       }
+      const cents = readValidatedTopupCents();
+      if (!cents) {
+        showBanner("Enter a valid top-up amount between $5 and $500 USD.", "warn");
+        return;
+      }
+      state.selectedCents = cents;
       const res = await fetch("/api/billing/zelle/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amount_cents: state.selectedCents }),
+        body: JSON.stringify({ amount_cents: cents }),
       });
       const data = await res.json();
       if (!res.ok) {
         showBanner(data.detail || "Could not create Zelle reference code.", "error");
         return;
       }
-      state.activeZellePaymentId = data.payment.id;
-      $("zelle-ref-code").textContent = data.payment.reference_code;
-      $("zelle-recipient").textContent = data.zelle.recipient || "(Owner: set CIRCUITER_ZELLE_RECIPIENT)";
-      $("zelle-name").textContent = data.zelle.recipient_name || "Circuiter";
-      $("zelle-amount").textContent = fmtUsd(data.payment.amount_cents);
-      $("zelle-active-box").classList.remove("hidden");
+      if (state.pricing && data.zelle) state.pricing.zelle = data.zelle;
+      openZelleForm(data.payment);
       showBanner(`Reference code ${data.payment.reference_code} generated. Include it in your Zelle memo.`, "success");
       loadAll();
     });

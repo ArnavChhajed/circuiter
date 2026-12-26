@@ -218,3 +218,109 @@ def test_free_trial_6_builds_and_stripe_webhook_idempotency(
     status = client.get("/api/billing/status").json()
     assert status["billing"]["credit_balance_cents"] == 1500
     assert len(status["usage"]) == FREE_TRIAL_BUILDS
+
+
+def test_review_fixes_mcp_quota_manual_stripe_block_reconciliation_and_async_webhook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CIRCUITER_ADMIN_EMAILS", "owner@circuiter.test")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_only_no_webhook")
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+
+    app = create_app(workspace_dir=tmp_path / "ws", require_auth=False)
+    client = TestClient(app)
+
+    reg = client.post(
+        "/api/auth/register",
+        json={"email": "mcpuser@example.com", "password": "StrongPassword123!", "display_name": "MCP"},
+    )
+    uid = reg.json()["user"]["id"]
+
+    # Checkout must refuse when STRIPE_WEBHOOK_SECRET is missing
+    no_wh = client.post("/api/billing/stripe/checkout", json={"amount_cents": 500})
+    assert no_wh.status_code == 503
+
+    # Exhaust 6 free builds, then verify hosted /mcp design_board is blocked with -32002
+    db = app.state.db
+    for i in range(FREE_TRIAL_BUILDS):
+        db.record_usage_charge(
+            uid,
+            kind="design",
+            board_id=f"m{i}",
+            prompt_preview=f"M{i}",
+            input_tokens=3000,
+            output_tokens=1000,
+            total_tokens=4000,
+            complexity_tier="simple",
+            cost_cents=5,
+            used_free_trial=True,
+            provider="demo",
+            model="demo",
+        )
+    mcp_res = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "design_board", "arguments": {"prompt": "USB-C LED board"}},
+        },
+    )
+    assert mcp_res.status_code == 200
+    assert mcp_res.json()["error"]["code"] == -32002
+
+    # Pending Stripe payment cannot be manually approved by admin
+    stripe_req = db.create_payment_request(
+        uid, method="stripe", amount_cents=1500, reference_code="STRP-TEST01", external_ref="cs_unpaid_1", status="pending"
+    )
+    admin_user = db.upsert_google_user(google_sub="g-admin-2", email="owner@circuiter.test", display_name="Owner")
+    admin_tok, _ = db.create_session(admin_user["id"])
+    admin_client = TestClient(app)
+    admin_client.cookies.set("circuiter_session", admin_tok)
+    bad_approve = admin_client.post(f"/api/admin/billing/payments/{stripe_req['id']}/approve")
+    assert bad_approve.status_code == 400
+
+    # Delayed Stripe async_payment_succeeded webhook credits wallet
+    wh_secret = "whsec_async_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", wh_secret)
+    async_evt = {
+        "id": "evt_async_1",
+        "type": "checkout.session.async_payment_succeeded",
+        "data": {
+            "object": {
+                "id": "cs_unpaid_1",
+                "payment_status": "paid",
+                "amount_total": 10,
+                "client_reference_id": uid,
+                "metadata": {"user_id": uid, "amount_cents": "10"},
+            }
+        },
+    }
+    raw = json.dumps(async_evt).encode("utf-8")
+    ok = client.post(
+        "/api/billing/stripe/webhook",
+        content=raw,
+        headers={"stripe-signature": _make_stripe_sig(raw, wh_secret)},
+    )
+    assert ok.status_code == 200 and ok.json()["credited"] is True
+
+    # Ledger charge reconciles with actual collected balance when cost exceeds balance
+    # (stripe_req had amount_cents=1500 from earlier create_payment_request)
+    rec = db.record_usage_charge(
+        uid,
+        kind="design",
+        board_id="over",
+        prompt_preview="Big board",
+        input_tokens=50000,
+        output_tokens=20000,
+        total_tokens=70000,
+        complexity_tier="complex",
+        cost_cents=9999,
+        used_free_trial=False,
+        provider="demo",
+        model="demo",
+    )
+    assert rec["cost_cents"] == 1500
+    st = db.get_user_billing_state(uid)
+    assert st["credit_balance_cents"] == 0
+    assert st["total_spent_cents"] == 1500
