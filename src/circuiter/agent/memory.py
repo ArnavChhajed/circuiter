@@ -150,10 +150,16 @@ def apply_memory_defaults_to_prompt(prompt: str, user_memory_context: str) -> st
     if not user_memory_context or not prompt.strip():
         return prompt
     low = prompt.lower()
-    needs_mcu = bool(
-        re.search(
-            r"\b(mcu|microcontroller|sensor|iot|wi-?fi|ble|bluetooth|display|oled|motor|controller|smart|alarm|buzzer|blink|timer|logger|servo|neopixel|ws2812|i2c|spi|uart|weather|monitor|tracker|node|dev\s*board|development\s*board)\b",
-            low,
+    subject_clause = re.split(r"\bfor\s+(?:a|an|my|the)\b", low, maxsplit=1)[0]
+    is_power_only_subject = bool(
+        re.search(r"\b(power\s+board|power\s+supply|power\s+breakout|buck\s+converter|ldo\s+breakout|voltage\s+regulator)\b", subject_clause)
+        and not re.search(r"\b(mcu|microcontroller|sensor|alarm|buzzer|controller|logger|monitor)\b", subject_clause)
+    )
+    needs_mcu = (not is_power_only_subject) and bool(
+        any(re.search(p, subject_clause) for p, _ in _SENSOR_PATTERNS)
+        or re.search(
+            r"\b(mcu|microcontroller|sensor|iot|wi-?fi|ble|bluetooth|display|oled|motor|controller|smart|alarm|buzzer|blink|timer|logger|servo|neopixel|ws2812|i2c|spi|uart|weather|monitor|tracker|node|sample|sampling|dev\s*board|development\s*board)\b",
+            subject_clause,
         )
     )
     mentions_holes = bool(
