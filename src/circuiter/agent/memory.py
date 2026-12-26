@@ -39,7 +39,7 @@ _SENSOR_PATTERNS: list[tuple[str, str]] = [
 ]
 
 _INTERFACE_PATTERNS: list[tuple[str, str]] = [
-    (r"\bcan\s*bus\b|\bcan\b|\bsnja1050|\btja1050|\bmcp2551", "CAN bus"),
+    (r"\bcan[\s-]?bus\b|\bcan[\s-]?fd\b|\bcan\s+transceiver\b|\bsnja1050|\btja1050|\bmcp2551|\bmcp2515", "CAN bus"),
     (r"\brs[\s-]?485\b|\bmodbus\b", "RS-485"),
     (r"\bws2812|\bneopixel\b|\baddressable\s*led", "WS2812B/NeoPixel"),
     (r"\bmosfet\b|\bmotor\b|\bsolenoid\b|\bpwm\s*driv", "MOSFET/Motor Driver"),
@@ -145,6 +145,40 @@ def format_memory_context(memories: list[dict[str, Any]], *, max_items: int = 12
     return "\n".join(lines) if len(lines) > 2 else ""
 
 
+def apply_memory_defaults_to_prompt(prompt: str, user_memory_context: str) -> str:
+    """Append saved hardware preferences to a design prompt when not explicitly specified."""
+    if not user_memory_context or not prompt.strip():
+        return prompt
+    low = prompt.lower()
+    additions: list[str] = []
+    for raw_line in user_memory_context.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("- ["):
+            continue
+        m = re.match(r"-\s+\[([^\]]+)\]\s+([^:]+):\s*(.+)$", line)
+        if not m:
+            continue
+        cat, key, val = m.group(1).strip().lower(), m.group(2).strip().lower(), m.group(3).strip()
+        if not val:
+            continue
+        if (cat == "mcu" or "mcu" in key) and not any(re.search(p, low) for p, _ in _MCU_PATTERNS):
+            additions.append(f"using {val}")
+        elif (cat == "power" or "power" in key) and not any(re.search(p, low) for p, _ in _POWER_PATTERNS):
+            additions.append(f"powered by {val}")
+        elif (cat == "mechanical" or "mounting" in key) and not re.search(r"\bmounting\s*holes?\b|\bm[234]\b", low):
+            if "no mounting" in val.lower() or "without" in val.lower():
+                additions.append("without mounting holes")
+            else:
+                additions.append("with M3 corner mounting holes")
+        elif (cat == "stackup" or "layer" in key) and not re.search(r"\b[24][\s-]?layer\b", low):
+            additions.append(val)
+        elif (cat == "sourcing" or "parts" in key) and not re.search(r"\bjlcpcb\b|\bbasic\s*parts\b", low):
+            additions.append("using JLCPCB Basic parts")
+    if not additions:
+        return prompt
+    return f"{prompt.rstrip('. ')}, {', '.join(additions)}"
+
+
 def _self_improve_trace_path(workspace_dir: Path, user_id: Optional[str] = None) -> Path:
     if user_id:
         safe_uid = re.sub(r"[^a-zA-Z0-9._-]", "_", user_id)[:64]
@@ -153,12 +187,9 @@ def _self_improve_trace_path(workspace_dir: Path, user_id: Optional[str] = None)
 
 
 def get_user_rag_trace_paths(workspace_dir: Path, user_id: str) -> list[Path]:
-    """Return existing verified trace JSONL files to feed into live Few-Shot Board RAG."""
-    paths: list[Path] = []
-    for p in (_self_improve_trace_path(workspace_dir, user_id), _self_improve_trace_path(workspace_dir)):
-        if p.is_file():
-            paths.append(p)
-    return paths
+    """Return only this user's own verified trace JSONL file for private Few-Shot Board RAG."""
+    user_path = _self_improve_trace_path(workspace_dir, user_id)
+    return [user_path] if user_path.is_file() else []
 
 
 def record_verified_self_improvement(
@@ -176,16 +207,20 @@ def record_verified_self_improvement(
     attempts_used: int = 1,
     erc_errors: int = 0,
     drc_errors: int = 0,
+    erc_checked: bool = True,
+    drc_checked: bool = True,
     datasheet_errors: int = 0,
     datasheet_warnings: int = 0,
-    opt_in: bool = True,
+    opt_in: bool = False,
 ) -> dict[str, Any]:
     """Record a KiCad-verified board as a `VerifiedTraceRecord` for live Board RAG & LoRA SFT.
 
-    Only records when `opt_in=True` AND the board passed with 0 ERC, 0 DRC, and 0 datasheet errors.
+    Only records when `opt_in=True` AND KiCad ERC & DRC actually ran and passed with 0 errors.
     """
     if not opt_in:
         return {"recorded": False, "reason": "opt_out"}
+    if not erc_checked or not drc_checked:
+        return {"recorded": False, "reason": "checks_skipped"}
     if erc_errors > 0 or drc_errors > 0 or datasheet_errors > 0:
         return {"recorded": False, "reason": "unverified"}
     if not prompt.strip() or not code.strip():
