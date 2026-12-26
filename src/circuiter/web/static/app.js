@@ -1756,23 +1756,37 @@ function bindEvents() {
     runAdvisorChat("Review my current board and recommend the best improvements.");
   });
 
+function resetWorkspaceUI() {
+  state.board = null;
+  state.highlightedNet = null;
+  state.selectedCompRef = null;
+  state.advisorHistory = [];
+  state.measurePts = [];
+  $("canvas-empty")?.classList.remove("hidden");
+  $("quick-edits")?.classList.add("hidden");
+  $("comp-inspector")?.classList.add("hidden");
+  if ($("btn-reroute")) $("btn-reroute").disabled = true;
+  if ($("pcb-svg")) $("pcb-svg").innerHTML = "";
+  if ($("split-sch-svg")) $("split-sch-svg").innerHTML = "";
+  if ($("split-pcb-svg")) $("split-pcb-svg").innerHTML = "";
+  if ($("bom-cost-summary")) $("bom-cost-summary").innerHTML = "";
+  if ($("prefab-panel")) $("prefab-panel").innerHTML = `<div class="card"><p class="muted">Generate a board to run the automated JLCPCB pre-fab sign-off checklist.</p></div>`;
+  const feed = $("chat-feed");
+  if (feed) {
+    feed.querySelectorAll(".msg").forEach((el) => el.remove());
+    $("chat-empty")?.classList.remove("hidden");
+  }
+  ["dl-gerbers", "dl-bom", "dl-cpl", "dl-pcb", "dl-sch"].forEach((k) => {
+    $(k)?.classList.add("disabled");
+    if ($(k)) $(k).href = "#";
+  });
+  updateChatModeUI();
+}
+
   $("board-select").addEventListener("change", async (e) => {
     const id = e.target.value;
     if (!id) {
-      state.board = null;
-      state.highlightedNet = null;
-      state.selectedCompRef = null;
-      state.advisorHistory = [];
-      $("canvas-empty").classList.remove("hidden");
-      $("quick-edits").classList.add("hidden");
-      $("comp-inspector")?.classList.add("hidden");
-      $("btn-reroute").disabled = true;
-      $("pcb-svg").innerHTML = "";
-      ["dl-gerbers", "dl-bom", "dl-cpl", "dl-pcb", "dl-sch"].forEach((k) => {
-        $(k)?.classList.add("disabled");
-        if ($(k)) $(k).href = "#";
-      });
-      updateChatModeUI();
+      resetWorkspaceUI();
       return;
     }
     const payload = await apiFetch(`/api/boards/${id}`);
@@ -1965,15 +1979,7 @@ function bindEvents() {
     try {
       await apiFetch(endpoint, { method: "POST", body: JSON.stringify(body) });
       $("auth-password").value = "";
-      state.board = null;
-      state.highlightedNet = null;
-      state.selectedCompRef = null;
-      $("canvas-empty")?.classList.remove("hidden");
-      $("quick-edits")?.classList.add("hidden");
-      $("comp-inspector")?.classList.add("hidden");
-      if ($("btn-reroute")) $("btn-reroute").disabled = true;
-      if ($("pcb-svg")) $("pcb-svg").innerHTML = "";
-      updateChatModeUI();
+      resetWorkspaceUI();
       await refreshAuthState();
       await refreshBoardList();
     } catch (err) {
@@ -1982,7 +1988,7 @@ function bindEvents() {
   });
   $("btn-logout")?.addEventListener("click", async () => {
     await apiFetch("/api/auth/logout", { method: "POST" });
-    state.board = null;
+    resetWorkspaceUI();
     await refreshAuthState();
     await refreshBoardList();
   });
