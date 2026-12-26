@@ -2193,6 +2193,7 @@ def create_app(
                 meta={
                     "mode": "advisor",
                     "advisor_mode": out.get("mode", "design"),
+                    "board_id": req.board_id,
                     "questions": out.get("questions", []),
                     "suggested_prompt": out.get("suggested_prompt", ""),
                     "ready_to_build": out.get("ready_to_build", True),

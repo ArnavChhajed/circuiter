@@ -204,7 +204,8 @@ async function loadSavedChat(threadId) {
         renderAdvisorResponseCard(
           {
             reply: m.content,
-            mode: m.meta.advisor_mode || (thread.board_id ? "edit" : "design"),
+            mode: m.meta.advisor_mode || (m.meta.board_id ? "edit" : "design"),
+            board_id: m.meta.board_id || null,
             questions: m.meta.questions || [],
             suggested_prompt: m.meta.suggested_prompt || lastUserText,
             ready_to_build: m.meta.ready_to_build !== false,
@@ -498,10 +499,13 @@ function setBusy(isBusy) {
 
 /* ==================== BOARD LOADING & INSPECTOR PANELS ==================== */
 
-function loadBoard(payload, { preserveChat = false } = {}) {
+function loadBoard(payload, { preserveChat = false, preserveThread = false } = {}) {
   const prevBoardId = state.board?.board_id || null;
   state.board = payload;
-  if (!preserveChat && payload?.board_id && payload.board_id !== prevBoardId) {
+  if (preserveThread && payload?.board_id && state.activeThreadId) {
+    const activeChat = state.savedChats.find((c) => c.thread_id === state.activeThreadId);
+    if (activeChat) activeChat.board_id = payload.board_id;
+  } else if (!preserveChat && payload?.board_id && payload.board_id !== prevBoardId) {
     const activeChat = state.savedChats.find((c) => c.thread_id === state.activeThreadId);
     if (!activeChat || (activeChat.board_id && activeChat.board_id !== payload.board_id)) {
       const matchingChat = state.savedChats.find((c) => c.board_id === payload.board_id);
@@ -730,7 +734,7 @@ async function runAdvisorChat(message, { newBoard = false } = {}) {
     refreshMemory();
 
     state.advisorHistory.push({ role: "assistant", text: res.reply });
-    renderAdvisorResponseCard(res, message);
+    renderAdvisorResponseCard({ ...res, board_id: boardId || null }, message);
 
     $("chat-feed").scrollTop = $("chat-feed").scrollHeight;
   } catch (err) {
@@ -827,12 +831,24 @@ function renderAdvisorResponseCard(res, message) {
     };
     updatePreview(false);
 
-    ctaBtn.addEventListener("click", () => {
-      if (res.mode === "edit" && state.board) {
-        runEdit(currentPrompt, { forceStaged: true });
-      } else {
-        runDesign(currentPrompt);
+    const targetBoardId = res.board_id || (res.mode === "edit" ? state.board?.board_id || null : null);
+    ctaBtn.addEventListener("click", async () => {
+      if (res.mode === "edit") {
+        if (targetBoardId && state.board?.board_id !== targetBoardId) {
+          try {
+            const targetBoard = await apiFetch(`/api/boards/${encodeURIComponent(targetBoardId)}`);
+            loadBoard(targetBoard, { preserveChat: true, preserveThread: true });
+          } catch {
+            appendChatMessage("assistant", "The board this recommendation reviewed is no longer available.", "Error");
+            return;
+          }
+        }
+        if (state.board) {
+          runEdit(currentPrompt, { forceStaged: true });
+          return;
+        }
       }
+      runDesign(currentPrompt);
     });
     editPromptBtn.addEventListener("click", () => {
       state.chatMode = "build";
@@ -1739,7 +1755,7 @@ async function runDesign(prompt) {
       opt_in_traces: $("opt-traces").checked,
       thread_id: threadId,
     });
-    loadBoard(payload);
+    loadBoard(payload, { preserveThread: true });
     refreshChatList();
     refreshMemory();
   } catch (err) {
@@ -1762,7 +1778,7 @@ async function runEdit(instruction, { forceStaged = false } = {}) {
       staged: forceStaged || ($("opt-stage") ? $("opt-stage").checked : false),
       thread_id: threadId,
     });
-    loadBoard(payload);
+    loadBoard(payload, { preserveThread: true });
     refreshChatList();
     refreshMemory();
     switchInspectorTab("diff");
