@@ -450,7 +450,7 @@ function buildSynthesizedPrompt(basePrompt, questions, selections) {
   return base ? `${base} — ${suffix}` : suffix;
 }
 
-async function runAdvisorChat(message) {
+async function runAdvisorChat(message, { newBoard = false } = {}) {
   setBusy(true);
   appendChatMessage("user", message, "Advisor");
   state.advisorHistory.push({ role: "user", text: message });
@@ -460,7 +460,7 @@ async function runAdvisorChat(message) {
       method: "POST",
       body: JSON.stringify({
         message,
-        board_id: state.board?.board_id || null,
+        board_id: newBoard ? null : (state.board?.board_id || null),
         provider: $("provider-select").value,
         history: state.advisorHistory.slice(-10),
       }),
@@ -501,9 +501,9 @@ async function runAdvisorChat(message) {
             btn.classList.add("selected");
             localSelections[q.id] = opt.value;
             if (!res.ready_to_build) {
-              // On safety refusal, clicking a safe alternative starts a clean safe Advisor turn
+              // On safety refusal, clicking a safe alternative starts a clean safe new-board Advisor turn
               state.advisorHistory = [];
-              runAdvisorChat(`Design a safe low-voltage board with ${opt.value}`);
+              runAdvisorChat(`Design a safe low-voltage board with ${opt.value}`, { newBoard: true });
               return;
             }
             updatePreview(true);
