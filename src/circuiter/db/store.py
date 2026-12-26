@@ -1340,13 +1340,12 @@ class DatabaseStore:
                             (max(0, int(total_tokens)), user_id),
                         )
                 else:
-                    # Row-lock on Postgres (SQLite writes are serialized via self._lock) so balance never goes negative
-                    select_sql = (
-                        "SELECT credit_balance_cents FROM users WHERE id = ? FOR UPDATE"
-                        if self.backend == "postgres"
-                        else "SELECT credit_balance_cents FROM users WHERE id = ?"
-                    )
-                    cur.execute(self._sql(select_sql), (user_id,))
+                    # Acquire cross-process write lock before reading balance (FOR UPDATE on Postgres, BEGIN IMMEDIATE on SQLite)
+                    if self.backend == "postgres":
+                        cur.execute(self._sql("SELECT credit_balance_cents FROM users WHERE id = ? FOR UPDATE"), (user_id,))
+                    else:
+                        cur.execute("BEGIN IMMEDIATE")
+                        cur.execute(self._sql("SELECT credit_balance_cents FROM users WHERE id = ?"), (user_id,))
                     bal_row = cur.fetchone()
                     current_bal = int(bal_row["credit_balance_cents"]) if bal_row is not None else 0
                     actual_charged_cents = min(max(0, current_bal), charged_cents)
