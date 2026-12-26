@@ -106,3 +106,20 @@ def test_studio_v2_ui_elements_served(tmp_path: Path) -> None:
         'id="comp-inspector"',
     ):
         assert marker in html, f"Missing Studio v2 marker: {marker}"
+
+
+def test_without_mounting_holes_leaves_board_undrilled(tmp_path: Path) -> None:
+    app = create_app(workspace_dir=tmp_path)
+    client = TestClient(app)
+
+    design = client.post(
+        "/api/design",
+        json={
+            "prompt": "USB-C 5V to 3.3V ESP32-C3 sensor board with BME280, compact PCB without mounting holes",
+            "provider": "demo",
+            "auto_route": False,
+        },
+    )
+    assert design.status_code == 200
+    board = design.json()
+    assert board["ir"]["board"]["mounting_holes"] == []

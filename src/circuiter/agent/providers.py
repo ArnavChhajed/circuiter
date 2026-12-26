@@ -410,7 +410,18 @@ class DemoProvider:
                     ]
                 )
 
-        want_mounting = any(k in low for k in ("mounting hole", "m3 hole", "corner hole"))
+        no_mounting = any(
+            k in low
+            for k in (
+                "without mounting hole",
+                "no mounting hole",
+                "without m3 hole",
+                "no m3 hole",
+                "without corner hole",
+                "no corner hole",
+            )
+        )
+        want_mounting = (not no_mounting) and any(k in low for k in ("mounting hole", "m3 hole", "corner hole"))
         want_power_header = (not want_esp32) and any(k in low for k in ("breakout", "output header", "power header"))
         if want_power_header:
             lines.extend(
