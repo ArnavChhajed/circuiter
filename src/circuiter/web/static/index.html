@@ -53,7 +53,9 @@
       </div>
       <button class="btn btn-sm btn-ghost" id="btn-memory" title="View &amp; edit your personal hardware memory">Memory <span class="badge-count" id="memory-count">0</span></button>
       <button class="btn btn-sm btn-ghost hidden" id="btn-analytics" title="Owner Analytics &amp; Self-Improvement Dashboard">Analytics</button>
-      <button class="btn btn-sm btn-outline" id="btn-account" title="Sign in, register, or manage API keys">Account</button>
+      <button class="btn btn-sm btn-outline" id="btn-login" title="Log in to your Circuiter account">Log In</button>
+      <button class="btn btn-sm btn-primary" id="btn-signup" title="Create a free Circuiter account">Sign Up</button>
+      <button class="btn btn-sm btn-outline hidden" id="btn-account" title="Account settings, memory &amp; API keys">Account</button>
     </div>
   </header>
 
@@ -313,9 +315,10 @@
           Continue with Google
         </a>
         <div class="auth-divider hidden" id="google-auth-divider"><span>or use email</span></div>
+        <p class="muted hidden" id="google-auth-setup-note" style="font-size:11px;margin:0 0 10px;">Tip: Set <code>GOOGLE_CLIENT_ID</code> &amp; <code>GOOGLE_CLIENT_SECRET</code> on the server to enable Continue with Google.</p>
         <div class="modal-tabs">
-          <button class="tab-btn active" id="tab-auth-login">Sign In</button>
-          <button class="tab-btn" id="tab-auth-register">Create Account</button>
+          <button class="tab-btn active" id="tab-auth-login">Log In</button>
+          <button class="tab-btn" id="tab-auth-register">Sign Up</button>
         </div>
         <form id="auth-form" class="modal-form">
           <input type="text" id="auth-name" class="hidden" placeholder="Display name (optional)" />
@@ -335,7 +338,7 @@
         </div>
         <div class="pref-row">
           <label class="toggle" title="Allow your KiCad-verified (0 ERC / 0 DRC) boards to improve Circuiter's model &amp; RAG">
-            <input type="checkbox" id="opt-self-improve" checked />
+            <input type="checkbox" id="opt-self-improve" />
             Self-improve model from my verified builds
           </label>
         </div>
