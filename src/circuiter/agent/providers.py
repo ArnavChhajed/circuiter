@@ -410,18 +410,15 @@ class DemoProvider:
                     ]
                 )
 
-        no_mounting = any(
-            k in low
-            for k in (
-                "without mounting hole",
-                "no mounting hole",
-                "without m3 hole",
-                "no m3 hole",
-                "without corner hole",
-                "no corner hole",
-            )
+        neg_mounting_matches = list(
+            re.finditer(r"\b(?:without|no)\s+(?:m3\s+|corner\s+)?mounting\s+holes?\b|\b(?:without|no)\s+(?:m3|corner)\s+holes?\b", low)
         )
-        want_mounting = (not no_mounting) and any(k in low for k in ("mounting hole", "m3 hole", "corner hole"))
+        pos_mounting_matches = list(
+            re.finditer(r"(?<!without\s)(?<!no\s)\b(?:mounting\s+holes?|m3\s+(?:mounting\s+)?holes?|corner\s+(?:m3\s+)?holes?)\b", low)
+        )
+        last_neg = neg_mounting_matches[-1].end() if neg_mounting_matches else -1
+        last_pos = pos_mounting_matches[-1].end() if pos_mounting_matches else -1
+        want_mounting = last_pos > last_neg
         want_power_header = (not want_esp32) and any(k in low for k in ("breakout", "output header", "power header"))
         if want_power_header:
             lines.extend(
