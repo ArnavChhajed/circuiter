@@ -150,6 +150,13 @@ def apply_memory_defaults_to_prompt(prompt: str, user_memory_context: str) -> st
     if not user_memory_context or not prompt.strip():
         return prompt
     low = prompt.lower()
+    is_mcu_less_board = bool(
+        re.search(r"\b(power\s+breakout|breakout\s+board|regulator|power\s+supply|buck\s+converter|ldo|power\s+board)\b", low)
+        and not re.search(r"\b(mcu|microcontroller|sensor|iot|wi-?fi|ble|bluetooth|display|oled|motor|controller|smart)\b", low)
+    )
+    mentions_holes = bool(
+        re.search(r"\b(mounting|corner|m[234])\s*holes?\b|\b(no|without|skip|remove)\s+([a-z0-9-]+\s+)?holes?\b|\bm[234]\b", low)
+    )
     additions: list[str] = []
     for raw_line in user_memory_context.splitlines():
         line = raw_line.strip()
@@ -161,19 +168,16 @@ def apply_memory_defaults_to_prompt(prompt: str, user_memory_context: str) -> st
         cat, key, val = m.group(1).strip().lower(), m.group(2).strip().lower(), m.group(3).strip()
         if not val:
             continue
-        if (cat == "mcu" or "mcu" in key) and not any(re.search(p, low) for p, _ in _MCU_PATTERNS):
+        if (cat == "mcu" or "mcu" in key) and not is_mcu_less_board and not any(re.search(p, low) for p, _ in _MCU_PATTERNS):
             additions.append(f"using {val}")
         elif (cat == "power" or "power" in key) and not any(re.search(p, low) for p, _ in _POWER_PATTERNS):
             additions.append(f"powered by {val}")
-        elif (cat == "mechanical" or "mounting" in key) and not re.search(r"\bmounting\s*holes?\b|\bm[234]\b", low):
-            if "no mounting" in val.lower() or "without" in val.lower():
-                additions.append("without mounting holes")
-            else:
-                additions.append("with M3 corner mounting holes")
+        elif (cat == "mechanical" or "mounting" in key) and not mentions_holes:
+            additions.append(val)
         elif (cat == "stackup" or "layer" in key) and not re.search(r"\b[24][\s-]?layer\b", low):
             additions.append(val)
-        elif (cat == "sourcing" or "parts" in key) and not re.search(r"\bjlcpcb\b|\bbasic\s*parts\b", low):
-            additions.append("using JLCPCB Basic parts")
+        elif (cat == "sourcing" or "parts" in key) and not re.search(r"\bjlcpcb\b|\bbasic\s*parts\b|\bextended\s*parts\b", low):
+            additions.append(val)
     if not additions:
         return prompt
     return f"{prompt.rstrip('. ')}, {', '.join(additions)}"

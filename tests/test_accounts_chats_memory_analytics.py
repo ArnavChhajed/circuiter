@@ -266,15 +266,22 @@ def test_memory_extraction_defaults_and_unchecked_trace_rejection(tmp_path: Path
         [
             {"category": "mcu", "key": "preferred_mcu", "value": "ESP32-S3"},
             {"category": "power", "key": "preferred_power", "value": "USB-C 5V"},
+            {"category": "mechanical", "key": "mounting_holes", "value": "M2 corner holes"},
+            {"category": "sourcing", "key": "parts_preference", "value": "Prefer extended DigiKey parts"},
         ]
     )
     assert "USER HARDWARE MEMORY" in ctx and "ESP32-S3" in ctx
 
-    # Memory defaults apply to missing categories without overriding explicit user requests
+    # Memory defaults apply to missing categories verbatim without overriding explicit user requests
     enriched = apply_memory_defaults_to_prompt("Design a BME280 weather monitor", ctx)
     assert "ESP32-S3" in enriched and "USB-C 5V" in enriched
-    explicit = apply_memory_defaults_to_prompt("Design an RP2040 weather monitor powered by 12V buck", ctx)
-    assert "ESP32-S3" not in explicit and "USB-C 5V" not in explicit
+    assert "M2 corner holes" in enriched and "Prefer extended DigiKey parts" in enriched
+    explicit = apply_memory_defaults_to_prompt("Design an RP2040 weather monitor powered by 12V buck without corner holes", ctx)
+    assert "ESP32-S3" not in explicit and "USB-C 5V" not in explicit and "M2 corner holes" not in explicit
+
+    # MCU-less power breakout boards do not receive a remembered MCU
+    breakout = apply_memory_defaults_to_prompt("Design a USB-C 5V to 3.3V power breakout board", ctx)
+    assert "ESP32-S3" not in breakout
 
     # Builds without KiCad ERC/DRC reports are rejected from verified self-improvement
     skipped = record_verified_self_improvement(

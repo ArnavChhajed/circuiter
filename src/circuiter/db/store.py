@@ -376,7 +376,7 @@ class DatabaseStore:
                 # so an earlier unverified registrant cannot retain access to the Google account.
                 self._execute(
                     "UPDATE users SET google_sub = ?, auth_provider = 'google', password_hash = ?, "
-                    "avatar_url = ?, display_name = ?, is_admin = ?, last_login_at = ? WHERE id = ?",
+                    "avatar_url = ?, display_name = ?, is_admin = ?, self_improve_opt_in = 0, last_login_at = ? WHERE id = ?",
                     (
                         google_sub,
                         hash_password(secrets.token_urlsafe(32)),
