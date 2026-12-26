@@ -1222,7 +1222,7 @@ function renderSchematicSvg(ir, svgEl) {
     for (const c of colComps) {
       const kind = classifyComponent(c);
       const pins = c.pins || [];
-      const isTwoPinPassive = (kind === "resistor" || kind === "capacitor" || kind === "led" || kind === "switch") && pins.length <= 4;
+      const isTwoPinPassive = (kind === "resistor" || kind === "capacitor" || kind === "led" || kind === "switch") && pins.length <= 2;
 
       if (isTwoPinPassive) {
         const w = 130, h = 68;
@@ -1370,12 +1370,24 @@ function renderSchematicSvg(ir, svgEl) {
         content += `<line x1="${cx - 5}" y1="${cy - 14}" x2="${cx - 5}" y2="${cy + 14}" stroke="${strokeMain}" stroke-width="2.8" />`;
         content += `<line x1="${cx + 5}" y1="${cy - 14}" x2="${cx + 5}" y2="${cy + 14}" stroke="${strokeMain}" stroke-width="2.8" />`;
       } else if (kind === "led") {
-        // True LED diode symbol with light emission arrows
+        // True LED diode symbol oriented by actual Anode/Cathode pin names (KiCad pin 1 = K, pin 2 = A)
         const lc = detectLedColor(c);
-        content += `<polygon points="${cx - 12},${cy - 11} ${cx - 12},${cy + 11} ${cx + 10},${cy}" fill="${lc.fill}" fill-opacity="0.32" stroke="${lc.glow}" stroke-width="2" />`;
-        content += `<line x1="${cx + 10}" y1="${cy - 12}" x2="${cx + 10}" y2="${cy + 12}" stroke="${lc.glow}" stroke-width="2.5" />`;
-        content += `<line x1="${cx + 2}" y1="${cy - 13}" x2="${cx + 11}" y2="${cy - 22}" stroke="${lc.glow}" stroke-width="1.5" />`;
-        content += `<line x1="${cx + 9}" y1="${cy - 10}" x2="${cx + 18}" y2="${cy - 19}" stroke="${lc.glow}" stroke-width="1.5" />`;
+        const p1Name = String(p1.name || "").toUpperCase();
+        const p2Name = String(p2.name || "").toUpperCase();
+        const p1IsCathode = p1Name === "K" || p1Name.includes("CATH") || p1Name === "-" || p2Name === "A" || p2Name.includes("ANOD");
+        if (p1IsCathode) {
+          // Anode on right (p2) -> Cathode bar on left (p1)
+          content += `<polygon points="${cx + 12},${cy - 11} ${cx + 12},${cy + 11} ${cx - 10},${cy}" fill="${lc.fill}" fill-opacity="0.32" stroke="${lc.glow}" stroke-width="2" />`;
+          content += `<line x1="${cx - 10}" y1="${cy - 12}" x2="${cx - 10}" y2="${cy + 12}" stroke="${lc.glow}" stroke-width="2.5" />`;
+          content += `<line x1="${cx - 2}" y1="${cy - 13}" x2="${cx - 11}" y2="${cy - 22}" stroke="${lc.glow}" stroke-width="1.5" />`;
+          content += `<line x1="${cx - 9}" y1="${cy - 10}" x2="${cx - 18}" y2="${cy - 19}" stroke="${lc.glow}" stroke-width="1.5" />`;
+        } else {
+          // Anode on left (p1) -> Cathode bar on right (p2)
+          content += `<polygon points="${cx - 12},${cy - 11} ${cx - 12},${cy + 11} ${cx + 10},${cy}" fill="${lc.fill}" fill-opacity="0.32" stroke="${lc.glow}" stroke-width="2" />`;
+          content += `<line x1="${cx + 10}" y1="${cy - 12}" x2="${cx + 10}" y2="${cy + 12}" stroke="${lc.glow}" stroke-width="2.5" />`;
+          content += `<line x1="${cx + 2}" y1="${cy - 13}" x2="${cx + 11}" y2="${cy - 22}" stroke="${lc.glow}" stroke-width="1.5" />`;
+          content += `<line x1="${cx + 9}" y1="${cy - 10}" x2="${cx + 18}" y2="${cy - 19}" stroke="${lc.glow}" stroke-width="1.5" />`;
+        }
       } else if (kind === "switch") {
         // Tactile push-button switch symbol
         content += `<circle cx="${cx - 16}" cy="${cy}" r="3.2" fill="#0a0e17" stroke="${strokeMain}" stroke-width="2" />`;
