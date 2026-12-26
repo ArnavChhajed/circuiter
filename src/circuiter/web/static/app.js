@@ -53,7 +53,16 @@ async function apiFetch(url, opts = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.detail || `Request failed (${res.status})`);
+    const det = data.detail;
+    const msg = typeof det === "string"
+      ? det
+      : (det && typeof det === "object" && det.message)
+        ? `${det.message}${det.pricing_url ? ` (${det.pricing_url})` : ""}`
+        : `Request failed (${res.status})`;
+    const err = new Error(msg);
+    err.status = res.status;
+    err.detail = det;
+    throw err;
   }
   return data;
 }
@@ -78,10 +87,27 @@ async function init() {
   updateChatModeUI();
 }
 
+function updateBillingBadge(billing) {
+  const el = $("btn-billing");
+  if (!el) return;
+  if (!billing || !billing.authenticated) {
+    el.textContent = "Pricing";
+    return;
+  }
+  const bal = Number(billing.credit_balance_cents || 0);
+  if (bal > 0) {
+    el.textContent = `Credits: $${(bal / 100).toFixed(2)}`;
+  } else {
+    el.textContent = `Trial: ${Number(billing.trial_builds_remaining)}b / ${Number(billing.trial_advisor_remaining)}a`;
+  }
+}
+
 async function refreshAuthState() {
   try {
     const me = await apiFetch("/api/auth/me");
     state.user = me.user;
+    state.billing = me.billing || null;
+    updateBillingBadge(state.billing);
     state.requireAuth = Boolean(me.require_auth);
     state.googleOAuthEnabled = Boolean(me.google_oauth_enabled);
     const authed = Boolean(me.user?.authenticated);
@@ -290,9 +316,36 @@ async function loadOwnerAnalytics() {
   if (!box) return;
   box.innerHTML = `<p class="muted">Loading owner analytics...</p>`;
   try {
-    const data = await apiFetch("/api/admin/analytics?limit=30");
+    const [data, payData] = await Promise.all([
+      apiFetch("/api/admin/analytics?limit=30"),
+      apiFetch("/api/admin/billing/payments?limit=30").catch(() => ({ payments: [] })),
+    ]);
     const s = data.summary || {};
     const si = data.self_improve || {};
+    const payments = payData.payments || [];
+    const paymentRows = payments.length
+      ? payments
+          .map(
+            (p) => `
+          <tr>
+            <td class="mono">${escapeHtml(p.reference_code)}</td>
+            <td>${escapeHtml(p.user_email || p.user_id)}</td>
+            <td>${escapeHtml((p.method || "").toUpperCase())}</td>
+            <td class="mono">$${(Number(p.amount_cents || 0) / 100).toFixed(2)}</td>
+            <td>${escapeHtml(p.sender_name || "—")}${p.confirmation_note ? ` · ${escapeHtml(p.confirmation_note)}` : ""}</td>
+            <td><span class="memory-tag">${escapeHtml(p.status)}</span></td>
+            <td>
+              ${
+                p.status === "pending" || p.status === "submitted"
+                  ? `<button class="btn btn-xs btn-primary btn-approve-pay" data-payid="${escapeHtml(p.id)}">Approve</button>
+                     <button class="btn btn-xs btn-ghost btn-reject-pay" data-payid="${escapeHtml(p.id)}">Reject</button>`
+                  : `<span class="muted">${escapeHtml(p.reviewed_by || "—")}</span>`
+              }
+            </td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="7" class="muted">No payment requests yet.</td></tr>`;
     const topicsHtml = (data.top_topics || []).length
       ? (data.top_topics || [])
           .map((t) => `<span class="topic-chip">${escapeHtml(t.topic)} (${Number(t.count)})</span>`)
@@ -344,6 +397,18 @@ async function loadOwnerAnalytics() {
       </div>
 
       <div class="analytics-section">
+        <h4>Payments &amp; Zelle Verification Queue</h4>
+        <div class="analytics-table-wrap">
+          <table class="analytics-table">
+            <thead>
+              <tr><th>Ref Code</th><th>User</th><th>Method</th><th>Amount</th><th>Sender / Note</th><th>Status</th><th>Action</th></tr>
+            </thead>
+            <tbody>${paymentRows}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="analytics-section">
         <h4>What Users Are Building (Top Hardware Topics)</h4>
         <div class="topic-chips">${topicsHtml}</div>
       </div>
@@ -364,6 +429,37 @@ async function loadOwnerAnalytics() {
         </table>
       </div>
     `;
+    box.querySelectorAll(".btn-approve-pay").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.payid;
+        btn.disabled = true;
+        try {
+          await apiFetch(`/api/admin/billing/payments/${encodeURIComponent(pid)}/approve`, { method: "POST" });
+          loadOwnerAnalytics();
+          refreshAuthState();
+        } catch (err) {
+          alert(err.message);
+          btn.disabled = false;
+        }
+      });
+    });
+    box.querySelectorAll(".btn-reject-pay").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.payid;
+        const reason = prompt("Optional rejection reason (e.g. transfer not found):", "") || "";
+        btn.disabled = true;
+        try {
+          await apiFetch(`/api/admin/billing/payments/${encodeURIComponent(pid)}/reject`, {
+            method: "POST",
+            body: JSON.stringify({ reason }),
+          });
+          loadOwnerAnalytics();
+        } catch (err) {
+          alert(err.message);
+          btn.disabled = false;
+        }
+      });
+    });
   } catch (err) {
     box.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
   }

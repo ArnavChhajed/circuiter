@@ -64,6 +64,11 @@ _SCHEMA_SQL = [
         avatar_url TEXT,
         is_admin INTEGER NOT NULL DEFAULT 0,
         self_improve_opt_in INTEGER NOT NULL DEFAULT 0,
+        credit_balance_cents INTEGER NOT NULL DEFAULT 0,
+        trial_builds_used INTEGER NOT NULL DEFAULT 0,
+        trial_advisor_used INTEGER NOT NULL DEFAULT 0,
+        total_tokens_used INTEGER NOT NULL DEFAULT 0,
+        total_spent_cents INTEGER NOT NULL DEFAULT 0,
         last_login_at TEXT,
         created_at TEXT NOT NULL
     )
@@ -176,6 +181,41 @@ _SCHEMA_SQL = [
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS usage_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        board_id TEXT,
+        prompt_preview TEXT NOT NULL DEFAULT '',
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        complexity_tier TEXT NOT NULL DEFAULT 'simple',
+        cost_cents INTEGER NOT NULL DEFAULT 0,
+        used_free_trial INTEGER NOT NULL DEFAULT 0,
+        provider TEXT NOT NULL DEFAULT 'demo',
+        model TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS payment_requests (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        method TEXT NOT NULL,
+        amount_cents INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reference_code TEXT NOT NULL UNIQUE,
+        sender_name TEXT NOT NULL DEFAULT '',
+        confirmation_note TEXT NOT NULL DEFAULT '',
+        external_ref TEXT UNIQUE,
+        reviewed_by TEXT,
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_boards_user_updated ON boards (user_id, updated_at)",
     "CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs (user_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_job_events_job_id ON job_events (job_id, id)",
@@ -184,6 +224,9 @@ _SCHEMA_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_user_memories_user ON user_memories (user_id, updated_at)",
     "CREATE INDEX IF NOT EXISTS idx_prompt_events_created ON prompt_events (created_at)",
     "CREATE INDEX IF NOT EXISTS idx_prompt_events_user ON prompt_events (user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_usage_ledger_user ON usage_ledger (user_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_payment_requests_user ON payment_requests (user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_payment_requests_status ON payment_requests (status, created_at)",
 ]
 
 _USER_MIGRATION_COLUMNS = [
@@ -192,6 +235,11 @@ _USER_MIGRATION_COLUMNS = [
     ("avatar_url", "TEXT"),
     ("is_admin", "INTEGER NOT NULL DEFAULT 0"),
     ("self_improve_opt_in", "INTEGER NOT NULL DEFAULT 0"),
+    ("credit_balance_cents", "INTEGER NOT NULL DEFAULT 0"),
+    ("trial_builds_used", "INTEGER NOT NULL DEFAULT 0"),
+    ("trial_advisor_used", "INTEGER NOT NULL DEFAULT 0"),
+    ("total_tokens_used", "INTEGER NOT NULL DEFAULT 0"),
+    ("total_spent_cents", "INTEGER NOT NULL DEFAULT 0"),
     ("last_login_at", "TEXT"),
 ]
 
@@ -1201,3 +1249,466 @@ class DatabaseStore:
             ],
             "recent_prompts": recent_prompts,
         }
+
+    # ------------------------------------------------------------------
+    # Billing, Free-Trial Quotas, Token Usage Ledger & Payments
+    # ------------------------------------------------------------------
+
+    def get_user_billing_state(self, user_id: str) -> dict[str, Any]:
+        """Return credit balance, free-trial usage counts, and lifetime token stats."""
+        row = self._execute(
+            """
+            SELECT id, email, display_name, credit_balance_cents,
+                   trial_builds_used, trial_advisor_used,
+                   total_tokens_used, total_spent_cents
+            FROM users WHERE id = ?
+            """,
+            (user_id,),
+            fetch="one",
+        )
+        if row is None:
+            return {
+                "user_id": user_id,
+                "credit_balance_cents": 0,
+                "trial_builds_used": 0,
+                "trial_advisor_used": 0,
+                "total_tokens_used": 0,
+                "total_spent_cents": 0,
+                "exists": False,
+            }
+        return {
+            "user_id": row["id"],
+            "email": row["email"],
+            "display_name": row["display_name"],
+            "credit_balance_cents": int(row.get("credit_balance_cents") or 0),
+            "trial_builds_used": int(row.get("trial_builds_used") or 0),
+            "trial_advisor_used": int(row.get("trial_advisor_used") or 0),
+            "total_tokens_used": int(row.get("total_tokens_used") or 0),
+            "total_spent_cents": int(row.get("total_spent_cents") or 0),
+            "exists": True,
+        }
+
+    def record_usage_charge(
+        self,
+        user_id: str,
+        *,
+        kind: str,
+        board_id: Optional[str],
+        prompt_preview: str,
+        input_tokens: int,
+        output_tokens: int,
+        total_tokens: int,
+        complexity_tier: str,
+        cost_cents: int,
+        used_free_trial: bool,
+        provider: str,
+        model: str,
+    ) -> dict[str, Any]:
+        """Atomically record a token-usage event and decrement trial or credit balance."""
+        now = _utc_now()
+        charged_cents = 0 if used_free_trial else max(0, int(cost_cents))
+        is_build = kind in {"design", "edit"}
+        is_advisor = kind == "advisor"
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    self._sql(
+                        """
+                        INSERT INTO usage_ledger
+                        (user_id, kind, board_id, prompt_preview, input_tokens, output_tokens,
+                         total_tokens, complexity_tier, cost_cents, used_free_trial,
+                         provider, model, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """
+                    ),
+                    (
+                        user_id,
+                        kind,
+                        board_id,
+                        (prompt_preview or "")[:240],
+                        max(0, int(input_tokens)),
+                        max(0, int(output_tokens)),
+                        max(0, int(total_tokens)),
+                        complexity_tier,
+                        charged_cents,
+                        1 if used_free_trial else 0,
+                        provider,
+                        model,
+                        now,
+                    ),
+                )
+                if used_free_trial:
+                    if is_build:
+                        cur.execute(
+                            self._sql(
+                                """
+                                UPDATE users
+                                SET trial_builds_used = trial_builds_used + 1,
+                                    total_tokens_used = total_tokens_used + ?
+                                WHERE id = ?
+                                """
+                            ),
+                            (max(0, int(total_tokens)), user_id),
+                        )
+                    elif is_advisor:
+                        cur.execute(
+                            self._sql(
+                                """
+                                UPDATE users
+                                SET trial_advisor_used = trial_advisor_used + 1,
+                                    total_tokens_used = total_tokens_used + ?
+                                WHERE id = ?
+                                """
+                            ),
+                            (max(0, int(total_tokens)), user_id),
+                        )
+                else:
+                    cur.execute(
+                        self._sql(
+                            """
+                            UPDATE users
+                            SET credit_balance_cents = CASE
+                                    WHEN credit_balance_cents >= ? THEN credit_balance_cents - ?
+                                    ELSE 0
+                                END,
+                                total_tokens_used = total_tokens_used + ?,
+                                total_spent_cents = total_spent_cents + ?
+                            WHERE id = ?
+                            """
+                        ),
+                        (charged_cents, charged_cents, max(0, int(total_tokens)), charged_cents, user_id),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "kind": kind,
+            "input_tokens": max(0, int(input_tokens)),
+            "output_tokens": max(0, int(output_tokens)),
+            "total_tokens": max(0, int(total_tokens)),
+            "complexity_tier": complexity_tier,
+            "cost_cents": charged_cents,
+            "used_free_trial": used_free_trial,
+            "created_at": now,
+        }
+
+    def list_usage_ledger(self, user_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._execute(
+            """
+            SELECT id, user_id, kind, board_id, prompt_preview, input_tokens, output_tokens,
+                   total_tokens, complexity_tier, cost_cents, used_free_trial,
+                   provider, model, created_at
+            FROM usage_ledger
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (user_id, max(1, min(int(limit), 200))),
+            fetch="all",
+        )
+        for r in rows:
+            r["used_free_trial"] = bool(r.get("used_free_trial"))
+        return rows
+
+    def create_payment_request(
+        self,
+        user_id: str,
+        *,
+        method: str,
+        amount_cents: int,
+        reference_code: str,
+        external_ref: Optional[str] = None,
+        status: str = "pending",
+    ) -> dict[str, Any]:
+        pid = uuid.uuid4().hex
+        now = _utc_now()
+        self._execute(
+            """
+            INSERT INTO payment_requests
+            (id, user_id, method, amount_cents, status, reference_code,
+             sender_name, confirmation_note, external_ref, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
+            """,
+            (pid, user_id, method, int(amount_cents), status, reference_code, external_ref, now, now),
+        )
+        return {
+            "id": pid,
+            "user_id": user_id,
+            "method": method,
+            "amount_cents": int(amount_cents),
+            "status": status,
+            "reference_code": reference_code,
+            "sender_name": "",
+            "confirmation_note": "",
+            "external_ref": external_ref,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def submit_zelle_payment(
+        self,
+        user_id: str,
+        payment_id: str,
+        *,
+        sender_name: str,
+        confirmation_note: str = "",
+    ) -> Optional[dict[str, Any]]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    self._sql(
+                        """
+                        SELECT * FROM payment_requests
+                        WHERE id = ? AND user_id = ? AND method = 'zelle'
+                        """
+                    ),
+                    (payment_id, user_id),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                rec = dict(row)
+                if rec["status"] not in {"pending", "submitted"}:
+                    return rec
+                cur.execute(
+                    self._sql(
+                        """
+                        UPDATE payment_requests
+                        SET status = 'submitted',
+                            sender_name = ?,
+                            confirmation_note = ?,
+                            updated_at = ?
+                        WHERE id = ? AND user_id = ?
+                        """
+                    ),
+                    (sender_name.strip()[:120], confirmation_note.strip()[:240], now, payment_id, user_id),
+                )
+                conn.commit()
+                rec["status"] = "submitted"
+                rec["sender_name"] = sender_name.strip()[:120]
+                rec["confirmation_note"] = confirmation_note.strip()[:240]
+                rec["updated_at"] = now
+                return rec
+            finally:
+                conn.close()
+
+    def list_user_payments(self, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        return self._execute(
+            """
+            SELECT id, user_id, method, amount_cents, status, reference_code,
+                   sender_name, confirmation_note, external_ref, reviewed_by, reviewed_at,
+                   created_at, updated_at
+            FROM payment_requests
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (user_id, max(1, min(int(limit), 100))),
+            fetch="all",
+        )
+
+    def list_all_payments(self, *, status: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+        if status:
+            return self._execute(
+                """
+                SELECT p.*, u.email AS user_email, u.display_name AS user_name
+                FROM payment_requests p
+                LEFT JOIN users u ON u.id = p.user_id
+                WHERE p.status = ?
+                ORDER BY p.created_at DESC
+                LIMIT ?
+                """,
+                (status, max(1, min(int(limit), 200))),
+                fetch="all",
+            )
+        return self._execute(
+            """
+            SELECT p.*, u.email AS user_email, u.display_name AS user_name
+            FROM payment_requests p
+            LEFT JOIN users u ON u.id = p.user_id
+            ORDER BY p.created_at DESC
+            LIMIT ?
+            """,
+            (max(1, min(int(limit), 200)),),
+            fetch="all",
+        )
+
+    def approve_payment_request(self, payment_id: str, *, reviewed_by: str) -> Optional[dict[str, Any]]:
+        """Atomically approve a pending/submitted payment request and credit the user's wallet once."""
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    self._sql("SELECT * FROM payment_requests WHERE id = ?"),
+                    (payment_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                rec = dict(row)
+                if rec["status"] == "approved":
+                    return rec
+                if rec["status"] not in {"pending", "submitted"}:
+                    raise ValueError(f"Cannot approve payment in status '{rec['status']}'.")
+                cur.execute(
+                    self._sql(
+                        """
+                        UPDATE payment_requests
+                        SET status = 'approved', reviewed_by = ?, reviewed_at = ?, updated_at = ?
+                        WHERE id = ? AND status IN ('pending', 'submitted')
+                        """
+                    ),
+                    (reviewed_by, now, now, payment_id),
+                )
+                if cur.rowcount == 1:
+                    cur.execute(
+                        self._sql(
+                            """
+                            UPDATE users
+                            SET credit_balance_cents = credit_balance_cents + ?
+                            WHERE id = ?
+                            """
+                        ),
+                        (int(rec["amount_cents"]), rec["user_id"]),
+                    )
+                conn.commit()
+                rec["status"] = "approved"
+                rec["reviewed_by"] = reviewed_by
+                rec["reviewed_at"] = now
+                rec["updated_at"] = now
+                return rec
+            finally:
+                conn.close()
+
+    def reject_payment_request(self, payment_id: str, *, reviewed_by: str, reason: str = "") -> Optional[dict[str, Any]]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(self._sql("SELECT * FROM payment_requests WHERE id = ?"), (payment_id,))
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                rec = dict(row)
+                if rec["status"] == "approved":
+                    raise ValueError("Cannot reject an already-approved payment.")
+                note = reason.strip()[:240] or rec.get("confirmation_note") or ""
+                cur.execute(
+                    self._sql(
+                        """
+                        UPDATE payment_requests
+                        SET status = 'rejected', confirmation_note = ?,
+                            reviewed_by = ?, reviewed_at = ?, updated_at = ?
+                        WHERE id = ?
+                        """
+                    ),
+                    (note, reviewed_by, now, now, payment_id),
+                )
+                conn.commit()
+                rec["status"] = "rejected"
+                rec["confirmation_note"] = note
+                rec["reviewed_by"] = reviewed_by
+                rec["reviewed_at"] = now
+                rec["updated_at"] = now
+                return rec
+            finally:
+                conn.close()
+
+    def credit_stripe_payment(
+        self,
+        user_id: str,
+        *,
+        amount_cents: int,
+        external_ref: str,
+    ) -> tuple[dict[str, Any], bool]:
+        """Idempotently credit a user from a verified Stripe Checkout session.
+
+        Returns `(payment_record, newly_credited)`.
+        """
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    self._sql("SELECT * FROM payment_requests WHERE external_ref = ?"),
+                    (external_ref,),
+                )
+                existing = cur.fetchone()
+                if existing is not None:
+                    rec = dict(existing)
+                    if rec["status"] == "approved":
+                        return rec, False
+                    cur.execute(
+                        self._sql(
+                            """
+                            UPDATE payment_requests
+                            SET status = 'approved', reviewed_by = 'stripe_webhook',
+                                reviewed_at = ?, updated_at = ?
+                            WHERE id = ? AND status != 'approved'
+                            """
+                        ),
+                        (now, now, rec["id"]),
+                    )
+                    if cur.rowcount == 1:
+                        cur.execute(
+                            self._sql(
+                                "UPDATE users SET credit_balance_cents = credit_balance_cents + ? WHERE id = ?"
+                            ),
+                            (int(rec["amount_cents"]), rec["user_id"]),
+                        )
+                        conn.commit()
+                        rec["status"] = "approved"
+                        rec["reviewed_by"] = "stripe_webhook"
+                        rec["reviewed_at"] = now
+                        return rec, True
+                    conn.commit()
+                    return rec, False
+
+                pid = uuid.uuid4().hex
+                ref_code = f"STRP-{secrets.token_hex(3).upper()}"
+                cur.execute(
+                    self._sql(
+                        """
+                        INSERT INTO payment_requests
+                        (id, user_id, method, amount_cents, status, reference_code,
+                         sender_name, confirmation_note, external_ref,
+                         reviewed_by, reviewed_at, created_at, updated_at)
+                        VALUES (?, ?, 'stripe', ?, 'approved', ?, 'Stripe Checkout', '', ?, 'stripe_webhook', ?, ?, ?)
+                        """
+                    ),
+                    (pid, user_id, int(amount_cents), ref_code, external_ref, now, now, now),
+                )
+                cur.execute(
+                    self._sql(
+                        "UPDATE users SET credit_balance_cents = credit_balance_cents + ? WHERE id = ?"
+                    ),
+                    (int(amount_cents), user_id),
+                )
+                conn.commit()
+                return (
+                    {
+                        "id": pid,
+                        "user_id": user_id,
+                        "method": "stripe",
+                        "amount_cents": int(amount_cents),
+                        "status": "approved",
+                        "reference_code": ref_code,
+                        "external_ref": external_ref,
+                        "reviewed_by": "stripe_webhook",
+                        "reviewed_at": now,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                    True,
+                )
+            finally:
+                conn.close()

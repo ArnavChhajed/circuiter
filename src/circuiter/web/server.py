@@ -84,6 +84,20 @@ from circuiter.web.auth import (
     get_google_oauth_config,
     resolve_request_user,
 )
+from circuiter.web.billing import (
+    FREE_TRIAL_ADVISOR_PROMPTS,
+    FREE_TRIAL_BUILDS,
+    MAX_TOPUP_CENTS,
+    MIN_TOPUP_CENTS,
+    calculate_token_cost_cents,
+    create_stripe_checkout_session,
+    estimate_text_tokens,
+    evaluate_quota,
+    generate_zelle_reference_code,
+    public_pricing_info,
+    verify_stripe_webhook_signature,
+    zelle_config,
+)
 from circuiter.web.jobs import JobManager, ProgressFn
 
 _BOARD_ID_RE = re.compile(r"^[a-f0-9]{12}$")
@@ -165,6 +179,24 @@ class MemoryUpsertRequest(BaseModel):
     category: str = Field(default="preference", min_length=1, max_length=32)
     key: str = Field(..., min_length=1, max_length=64)
     value: str = Field(..., min_length=1, max_length=240)
+
+
+class StripeCheckoutRequest(BaseModel):
+    amount_cents: int = Field(..., ge=MIN_TOPUP_CENTS, le=MAX_TOPUP_CENTS)
+    pack_name: Optional[str] = Field(default=None, max_length=80)
+
+
+class ZelleCreateRequest(BaseModel):
+    amount_cents: int = Field(..., ge=MIN_TOPUP_CENTS, le=MAX_TOPUP_CENTS)
+
+
+class ZelleSubmitRequest(BaseModel):
+    sender_name: str = Field(..., min_length=2, max_length=120)
+    confirmation_note: str = Field(default="", max_length=240)
+
+
+class AdminRejectPaymentRequest(BaseModel):
+    reason: str = Field(default="", max_length=240)
 
 
 def _validate_board_id(board_id: str) -> str:
@@ -725,6 +757,8 @@ def create_app(
         "/api/auth/logout",
         "/api/auth/me",
         "/api/auth/google",
+        "/api/billing/pricing",
+        "/api/billing/stripe/webhook",
     )
 
     @app.middleware("http")
@@ -877,6 +911,13 @@ def create_app(
             return HTMLResponse("<h1>Circuiter Studio API</h1><p>Frontend static files missing.</p>")
         return HTMLResponse(idx.read_text(encoding="utf-8"))
 
+    @app.get("/pricing", response_class=HTMLResponse)
+    def pricing_page() -> HTMLResponse:
+        page = _STATIC_DIR / "pricing.html"
+        if not page.exists():
+            return HTMLResponse("<h1>Circuiter Pricing</h1><p>Pricing page missing.</p>")
+        return HTMLResponse(page.read_text(encoding="utf-8"))
+
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         try:
@@ -950,6 +991,118 @@ def create_app(
             raise HTTPException(status_code=401, detail="Sign in to manage account settings or API keys.")
         return user
 
+    def _billing_summary_for_user(uid: str) -> dict[str, Any]:
+        if uid == LOCAL_USER_ID:
+            return {
+                "authenticated": False,
+                "credit_balance_cents": 0,
+                "credit_balance_usd": 0.0,
+                "trial_builds_used": 0,
+                "trial_builds_limit": FREE_TRIAL_BUILDS,
+                "trial_builds_remaining": FREE_TRIAL_BUILDS,
+                "trial_advisor_used": 0,
+                "trial_advisor_limit": FREE_TRIAL_ADVISOR_PROMPTS,
+                "trial_advisor_remaining": FREE_TRIAL_ADVISOR_PROMPTS,
+                "total_tokens_used": 0,
+                "total_spent_cents": 0,
+                "total_spent_usd": 0.0,
+            }
+        st = db.get_user_billing_state(uid)
+        builds_used = int(st["trial_builds_used"])
+        adv_used = int(st["trial_advisor_used"])
+        bal = int(st["credit_balance_cents"])
+        spent = int(st["total_spent_cents"])
+        return {
+            "authenticated": True,
+            "credit_balance_cents": bal,
+            "credit_balance_usd": round(bal / 100.0, 2),
+            "trial_builds_used": builds_used,
+            "trial_builds_limit": FREE_TRIAL_BUILDS,
+            "trial_builds_remaining": max(0, FREE_TRIAL_BUILDS - builds_used),
+            "trial_advisor_used": adv_used,
+            "trial_advisor_limit": FREE_TRIAL_ADVISOR_PROMPTS,
+            "trial_advisor_remaining": max(0, FREE_TRIAL_ADVISOR_PROMPTS - adv_used),
+            "total_tokens_used": int(st["total_tokens_used"]),
+            "total_spent_cents": spent,
+            "total_spent_usd": round(spent / 100.0, 2),
+        }
+
+    def _enforce_billing_quota(uid: str, kind: str) -> dict[str, Any]:
+        if uid == LOCAL_USER_ID:
+            return {"allowed": True, "use_free_trial": True}
+        st = db.get_user_billing_state(uid)
+        if not st.get("exists"):
+            return {"allowed": True, "use_free_trial": True}
+        q = evaluate_quota(st, kind=kind)  # type: ignore[arg-type]
+        if not q["allowed"]:
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "message": q["reason"],
+                    "pricing_url": "/pricing",
+                    "kind": kind,
+                    "trial_builds_remaining": q["trial_builds_remaining"],
+                    "trial_advisor_remaining": q["trial_advisor_remaining"],
+                    "credit_balance_cents": q["credit_balance_cents"],
+                },
+            )
+        return q
+
+    def _record_billing_usage(
+        uid: str,
+        *,
+        kind: str,
+        board_id: Optional[str],
+        prompt_preview: str,
+        input_tokens: int,
+        output_tokens: int,
+        provider: str,
+        model: str,
+        attempts: int = 1,
+        component_count: int = 0,
+        layers: int = 2,
+    ) -> dict[str, Any]:
+        rated = calculate_token_cost_cents(
+            input_tokens,
+            output_tokens,
+            kind=kind,
+            attempts=attempts,
+            component_count=component_count,
+            layers=layers,
+        )
+        if uid == LOCAL_USER_ID:
+            return {
+                **rated,
+                "used_free_trial": True,
+                "charged_cents": 0,
+                "charged_usd": 0.0,
+                "summary": _billing_summary_for_user(uid),
+            }
+        st = db.get_user_billing_state(uid)
+        q = evaluate_quota(st, kind=kind)  # type: ignore[arg-type]
+        use_trial = bool(q.get("use_free_trial"))
+        rec = db.record_usage_charge(
+            uid,
+            kind=kind,
+            board_id=board_id,
+            prompt_preview=prompt_preview,
+            input_tokens=rated["input_tokens"],
+            output_tokens=rated["output_tokens"],
+            total_tokens=rated["total_tokens"],
+            complexity_tier=rated["complexity_tier"],
+            cost_cents=rated["cost_cents"],
+            used_free_trial=use_trial,
+            provider=provider,
+            model=model,
+        )
+        return {
+            **rated,
+            "used_free_trial": use_trial,
+            "charged_cents": rec["cost_cents"],
+            "charged_usd": round(rec["cost_cents"] / 100.0, 2),
+            "summary": _billing_summary_for_user(uid),
+        }
+
     @app.post("/api/auth/register")
     def auth_register(req: RegisterRequest, request: Request, response: Response) -> dict[str, Any]:
         _enforce_auth_rate_limit(request)
@@ -1007,11 +1160,13 @@ def create_app(
             "authenticated": False,
         }
         gcfg = get_google_oauth_config(request)
+        uid = str(user.get("id") or LOCAL_USER_ID)
         return {
             "user": user,
             "require_auth": auth_required,
             "google_oauth_enabled": bool(gcfg["enabled"]),
             "db_backend": db.backend,
+            "billing": _billing_summary_for_user(uid),
         }
 
     @app.patch("/api/auth/preferences")
@@ -1261,6 +1416,148 @@ def create_app(
         _require_admin_user(request)
         return export_self_improve_sft(ws_root)
 
+    # ---- Billing, Token Usage Metering, Stripe Checkout & Zelle Top-Ups ----
+
+    @app.get("/api/billing/pricing")
+    def billing_pricing() -> dict[str, Any]:
+        return public_pricing_info()
+
+    @app.get("/api/billing/status")
+    def billing_status(request: Request, limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+        uid = _active_user_id()
+        summary = _billing_summary_for_user(uid)
+        usage = db.list_usage_ledger(uid, limit=limit) if uid != LOCAL_USER_ID else []
+        payments = db.list_user_payments(uid, limit=20) if uid != LOCAL_USER_ID else []
+        return {
+            "billing": summary,
+            "pricing": public_pricing_info(),
+            "usage": usage,
+            "payments": payments,
+        }
+
+    @app.post("/api/billing/stripe/checkout")
+    def billing_stripe_checkout(req: StripeCheckoutRequest, request: Request) -> dict[str, Any]:
+        user = _require_authenticated_user(request)
+        base = str(request.base_url).rstrip("/")
+        pack_name = req.pack_name or f"Circuiter Credits (${req.amount_cents / 100:.2f})"
+        try:
+            session = create_stripe_checkout_session(
+                user_id=str(user["id"]),
+                user_email=str(user["email"]),
+                amount_cents=req.amount_cents,
+                success_url=f"{base}/pricing?checkout=success",
+                cancel_url=f"{base}/pricing?checkout=cancelled",
+                pack_name=pack_name,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        ref_code = f"STRP-{secrets.token_hex(3).upper()}"
+        db.create_payment_request(
+            str(user["id"]),
+            method="stripe",
+            amount_cents=req.amount_cents,
+            reference_code=ref_code,
+            external_ref=session["session_id"],
+            status="pending",
+        )
+        return session
+
+    @app.post("/api/billing/stripe/webhook")
+    async def billing_stripe_webhook(request: Request) -> dict[str, Any]:
+        webhook_secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()
+        if not webhook_secret:
+            raise HTTPException(status_code=503, detail="Stripe webhook secret not configured.")
+        payload = await request.body()
+        sig = request.headers.get("stripe-signature", "")
+        if not verify_stripe_webhook_signature(payload, sig, webhook_secret):
+            raise HTTPException(status_code=400, detail="Invalid Stripe webhook signature.")
+        try:
+            event = json.loads(payload.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Malformed webhook JSON.") from exc
+        etype = str(event.get("type") or "")
+        if etype == "checkout.session.completed":
+            obj = (event.get("data") or {}).get("object") or {}
+            session_id = str(obj.get("id") or "")
+            payment_status = str(obj.get("payment_status") or "")
+            meta = obj.get("metadata") or {}
+            uid = str(meta.get("user_id") or obj.get("client_reference_id") or "")
+            amount_cents = int(obj.get("amount_total") or meta.get("amount_cents") or 0)
+            if payment_status == "paid" and uid and session_id and amount_cents > 0:
+                rec, credited = db.credit_stripe_payment(
+                    uid,
+                    amount_cents=amount_cents,
+                    external_ref=session_id,
+                )
+                return {"ok": True, "credited": credited, "payment_id": rec["id"]}
+        return {"ok": True, "credited": False}
+
+    @app.post("/api/billing/zelle/create")
+    def billing_zelle_create(req: ZelleCreateRequest, request: Request) -> dict[str, Any]:
+        user = _require_authenticated_user(request)
+        ref_code = generate_zelle_reference_code()
+        rec = db.create_payment_request(
+            str(user["id"]),
+            method="zelle",
+            amount_cents=req.amount_cents,
+            reference_code=ref_code,
+            status="pending",
+        )
+        return {
+            "payment": rec,
+            "zelle": zelle_config(),
+        }
+
+    @app.post("/api/billing/zelle/{payment_id}/submit")
+    def billing_zelle_submit(payment_id: str, req: ZelleSubmitRequest, request: Request) -> dict[str, Any]:
+        user = _require_authenticated_user(request)
+        rec = db.submit_zelle_payment(
+            str(user["id"]),
+            payment_id,
+            sender_name=req.sender_name,
+            confirmation_note=req.confirmation_note,
+        )
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Zelle payment request not found.")
+        return {"payment": rec}
+
+    @app.get("/api/admin/billing/payments")
+    def admin_list_payments(
+        request: Request,
+        status: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=200),
+    ) -> dict[str, Any]:
+        _require_admin_user(request)
+        return {"payments": db.list_all_payments(status=status, limit=limit)}
+
+    @app.post("/api/admin/billing/payments/{payment_id}/approve")
+    def admin_approve_payment(payment_id: str, request: Request) -> dict[str, Any]:
+        admin = _require_admin_user(request)
+        try:
+            rec = db.approve_payment_request(payment_id, reviewed_by=str(admin.get("email") or admin.get("id")))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Payment request not found.")
+        return {"payment": rec, "user_billing": _billing_summary_for_user(str(rec["user_id"]))}
+
+    @app.post("/api/admin/billing/payments/{payment_id}/reject")
+    def admin_reject_payment(payment_id: str, req: AdminRejectPaymentRequest, request: Request) -> dict[str, Any]:
+        admin = _require_admin_user(request)
+        try:
+            rec = db.reject_payment_request(
+                payment_id,
+                reviewed_by=str(admin.get("email") or admin.get("id")),
+                reason=req.reason,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Payment request not found.")
+        return {"payment": rec}
+
     @app.get("/api/auth/api-keys")
     def auth_list_api_keys(request: Request) -> dict[str, Any]:
         user = _require_authenticated_user(request)
@@ -1285,11 +1582,11 @@ def create_app(
 
     @app.post("/api/design")
     def design_board(req: DesignRequest) -> dict[str, Any]:
+        uid = _active_user_id()
+        _enforce_billing_quota(uid, "design")
         board_id = uuid.uuid4().hex[:12]
         bdir = _board_dir(board_id)
         bdir.mkdir(parents=True, exist_ok=True)
-
-        uid = _active_user_id()
         has_kicad = _kicad_available()
         logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
         agent = CircuitAgent(
@@ -1407,6 +1704,19 @@ def create_app(
             )
         payload = _build_board_payload(board_id, state)
         payload["learned_memories"] = learn["learned_memories"]
+        payload["billing"] = _record_billing_usage(
+            uid,
+            kind="design",
+            board_id=board_id,
+            prompt_preview=req.prompt,
+            input_tokens=res.input_tokens,
+            output_tokens=res.output_tokens,
+            provider=res.provider,
+            model=res.model,
+            attempts=len(res.attempts) or 1,
+            component_count=len(res.ir.components),
+            layers=res.ir.board.layers,
+        )
         payload["self_improved"] = learn["self_improved"]
         return payload
 
@@ -1605,6 +1915,8 @@ def create_app(
 
     @app.post("/api/boards/{board_id}/edit")
     def edit_board(board_id: str, req: EditRequest) -> dict[str, Any]:
+        uid = _active_user_id()
+        _enforce_billing_quota(uid, "edit")
         with _board_lock(board_id):
             prev_state = _load_state(board_id)
             before_ir = CircuitIR.model_validate(prev_state["ir"])
@@ -1615,7 +1927,6 @@ def create_app(
             rev_dir = bdir / f"rev_{next_ver}_{uuid.uuid4().hex[:6]}"
             rev_dir.mkdir(parents=True, exist_ok=True)
 
-            uid = _active_user_id()
             has_kicad = _kicad_available()
             logger = TraceLogger(trace_file, opt_in=req.opt_in_traces)
             agent = CircuitAgent(
@@ -1688,7 +1999,21 @@ def create_app(
                 }
                 staged_state = {**prev_state, "pending_edit": pending, "updated_at": now}
                 _save_state(board_id, staged_state)
-                return _build_board_payload(board_id, staged_state)
+                staged_payload = _build_board_payload(board_id, staged_state)
+                staged_payload["billing"] = _record_billing_usage(
+                    uid,
+                    kind="edit",
+                    board_id=board_id,
+                    prompt_preview=req.instruction,
+                    input_tokens=res.input_tokens,
+                    output_tokens=res.output_tokens,
+                    provider=res.provider,
+                    model=res.model,
+                    attempts=len(res.attempts) or 1,
+                    component_count=len(res.ir.components),
+                    layers=res.ir.board.layers,
+                )
+                return staged_payload
 
             # Copy promoted files to board root & refresh fab export cleanly
             for fname in (
@@ -1776,6 +2101,19 @@ def create_app(
             payload = _build_board_payload(board_id, state)
             payload["learned_memories"] = learn["learned_memories"]
             payload["self_improved"] = learn["self_improved"]
+            payload["billing"] = _record_billing_usage(
+                uid,
+                kind="edit",
+                board_id=board_id,
+                prompt_preview=req.instruction,
+                input_tokens=res.input_tokens,
+                output_tokens=res.output_tokens,
+                provider=res.provider,
+                model=res.model,
+                attempts=len(res.attempts) or 1,
+                component_count=len(res.ir.components),
+                layers=res.ir.board.layers,
+            )
             return payload
 
     @app.post("/api/boards/{board_id}/diff/accept")
@@ -2151,6 +2489,7 @@ def create_app(
         from circuiter.agent.advisor import AdvisorMessage, advise_circuit
 
         uid = _active_user_id()
+        _enforce_billing_quota(uid, "advisor")
         current_ir: Optional[CircuitIR] = None
         if req.board_id:
             try:
@@ -2182,6 +2521,22 @@ def create_app(
         )
         out = res.model_dump()
         out["learned_memories"] = learn["learned_memories"]
+        adv_in_tok = estimate_text_tokens(req.message) + sum(estimate_text_tokens(m.text) for m in hist) + 350
+        adv_out_tok = estimate_text_tokens(str(out.get("reply") or "")) + estimate_text_tokens(
+            json.dumps(out.get("questions") or [])
+        )
+        out["billing"] = _record_billing_usage(
+            uid,
+            kind="advisor",
+            board_id=req.board_id,
+            prompt_preview=req.message,
+            input_tokens=adv_in_tok,
+            output_tokens=adv_out_tok,
+            provider=res.provider,
+            model=getattr(res, "model", "") or "",
+            component_count=len(current_ir.components) if current_ir is not None else 0,
+            layers=current_ir.board.layers if current_ir is not None else 2,
+        )
         if req.thread_id:
             db.add_chat_message(uid, req.thread_id, "user", req.message, board_id=req.board_id, meta={"mode": "advisor"})
             db.add_chat_message(
@@ -2290,6 +2645,7 @@ def create_app(
     @app.post("/api/jobs/design", status_code=202)
     def submit_design_job(req: DesignRequest) -> dict[str, Any]:
         uid = _active_user_id()
+        _enforce_billing_quota(uid, "design")
 
         def _worker(progress: ProgressFn) -> dict[str, Any]:
             tok = _CURRENT_USER_ID.set(uid)
@@ -2412,6 +2768,19 @@ def create_app(
                 payload = _build_board_payload(board_id, state)
                 payload["learned_memories"] = learn["learned_memories"]
                 payload["self_improved"] = learn["self_improved"]
+                payload["billing"] = _record_billing_usage(
+                    uid,
+                    kind="design",
+                    board_id=board_id,
+                    prompt_preview=req.prompt,
+                    input_tokens=res.input_tokens,
+                    output_tokens=res.output_tokens,
+                    provider=res.provider,
+                    model=res.model,
+                    attempts=len(res.attempts) or 1,
+                    component_count=len(res.ir.components),
+                    layers=res.ir.board.layers,
+                )
                 return payload
             finally:
                 _CURRENT_USER_ID.reset(tok)
@@ -2427,6 +2796,7 @@ def create_app(
     @app.post("/api/jobs/boards/{board_id}/edit", status_code=202)
     def submit_edit_job(board_id: str, req: EditRequest) -> dict[str, Any]:
         uid = _active_user_id()
+        _enforce_billing_quota(uid, "edit")
         # Verify board exists and belongs to current user before queueing
         _load_state(board_id, uid)
 

@@ -37,6 +37,8 @@ class AgentAttempt(BaseModel):
     erc_errors: int = 0
     drc_layout_errors: int = 0
     succeeded: bool = False
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 class AgentRunResult(BaseModel):
@@ -61,6 +63,9 @@ class AgentRunResult(BaseModel):
     explanation_path: Optional[str] = None
     code_path: Optional[str] = None
     attempts: list[AgentAttempt] = Field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
 
 
 def _build_system_prompt() -> str:
@@ -269,8 +274,17 @@ class CircuitAgent:
         last_code = ""
         succeeded = False
 
+        total_input_tokens = 0
+        total_output_tokens = 0
+
         for attempt_num in range(1, max(1, max_attempts) + 1):
             resp = self.provider.generate(messages)
+            est_in = max(1, sum(len(m.content) for m in messages) // 4)
+            est_out = max(1, len(resp.content) // 4)
+            att_in = int(resp.input_tokens) if resp.input_tokens is not None else est_in
+            att_out = int(resp.output_tokens) if resp.output_tokens is not None else est_out
+            total_input_tokens += att_in
+            total_output_tokens += att_out
             code = extract_python_code(resp.content)
             last_code = code
             messages.append(LLMMessage(role="assistant", content=resp.content))
@@ -278,7 +292,15 @@ class CircuitAgent:
             try:
                 ir = execute_builder_code(code, existing_ir=existing_ir)
             except SandboxError as exc:
-                attempts.append(AgentAttempt(attempt=attempt_num, code=code, error=str(exc)))
+                attempts.append(
+                    AgentAttempt(
+                        attempt=attempt_num,
+                        code=code,
+                        error=str(exc),
+                        input_tokens=att_in,
+                        output_tokens=att_out,
+                    )
+                )
                 messages.append(
                     LLMMessage(
                         role="user",
@@ -324,6 +346,8 @@ class CircuitAgent:
                         erc_errors=erc_res.error_count if erc_res else 0,
                         drc_layout_errors=0,
                         succeeded=True,
+                        input_tokens=att_in,
+                        output_tokens=att_out,
                     )
                 )
                 succeeded = True
@@ -362,6 +386,8 @@ class CircuitAgent:
                     erc_errors=erc_res.error_count if erc_res else 0,
                     drc_layout_errors=len(layout_errors),
                     succeeded=False,
+                    input_tokens=att_in,
+                    output_tokens=att_out,
                 )
             )
             messages.append(
@@ -406,6 +432,9 @@ class CircuitAgent:
             explanation_path=str(explanation_path),
             code_path=str(code_path),
             attempts=attempts,
+            input_tokens=total_input_tokens,
+            output_tokens=total_output_tokens,
+            total_tokens=total_input_tokens + total_output_tokens,
         )
         if self.trace_logger is not None:
             self.trace_logger.log_agent_run(

@@ -60,3 +60,15 @@ To require users to sign in with Google before using Studio and unlock the Owner
    - `GOOGLE_CLIENT_ID=...` and `GOOGLE_CLIENT_SECRET=...` — enables **Continue with Google**.
    - `GOOGLE_REDIRECT_URI=https://<your-domain>/api/auth/google/callback` — optional override (auto-detected from request host + `X-Forwarded-Proto`).
    - `CIRCUITER_ADMIN_EMAILS=you@example.com` — comma-separated owner email(s) that can view **Analytics** (`GET /api/admin/analytics`) and export KiCad-verified opt-in self-improvement traces (`POST /api/admin/self-improve/export-sft`) for periodic LoRA retraining.
+
+## 7. Usage-Based Billing, Stripe Checkout & Zelle Top-Ups
+
+Every registered account starts with **6 free circuit builds** and **10 free Hardware Advisor prompts**. Once exhausted, users pay purely by actual token usage & task complexity from a prepaid credit wallet on `/pricing`.
+
+- **Automated Card / Apple Pay (Stripe Checkout):**
+  - `STRIPE_SECRET_KEY=sk_live_...` (or `sk_test_...`) — enables instant Checkout Sessions (`POST /api/billing/stripe/checkout`).
+  - `STRIPE_WEBHOOK_SECRET=whsec_...` — verifies `checkout.session.completed` webhooks at `POST https://<your-domain>/api/billing/stripe/webhook` and credits wallets automatically.
+- **Zero-Fee Zelle Bank Transfers (Reference-Code Verification):**
+  - `CIRCUITER_ZELLE_RECIPIENT=payments@yourdomain.com` (or your Zelle-enrolled US phone number).
+  - `CIRCUITER_ZELLE_NAME=Circuiter LLC` — recipient name displayed to users on `/pricing`.
+  - Users receive a unique memo code (e.g. `CIRC-7K9M2P`), send via their banking app, and submit their sender name. Approve or reject pending transfers with one click inside Studio's **Analytics → Payments & Zelle Verification Queue**.
