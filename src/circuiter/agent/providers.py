@@ -496,8 +496,8 @@ class DemoProvider:
 
         neg_mounting_matches = list(
             re.finditer(
-                r"\b(?:without|no|skip|remove|omit)\s+(?:(?:m[234]|corner|mounting|screw)\s+)+holes?"
-                r"(?:\s*(?:or|and|/)\s*(?:(?:m[234]|corner|mounting|screw)\s+)+holes?)*\b",
+                r"\b(?:without|no|skip|remove|omit)\s+(?:(?:any|the|four|4)\s+)?(?:(?:m[234]|corner|mounting|screw)\s+)+holes?"
+                r"(?:\s*(?:or|and|/)\s*(?:(?:any|the|four|4)\s+)?(?:(?:m[234]|corner|mounting|screw)\s+)+holes?)*\b",
                 low,
             )
         )
@@ -512,6 +512,13 @@ class DemoProvider:
         last_neg = neg_mounting_matches[-1].end() if neg_mounting_matches else -1
         last_pos = pos_mounting_matches[-1].end() if pos_mounting_matches else -1
         want_mounting = last_pos > last_neg
+        hole_diam_mm = 3.2
+        if want_mounting:
+            last_pos_text = pos_mounting_matches[-1].group(0)
+            if "m2" in last_pos_text:
+                hole_diam_mm = 2.2
+            elif "m4" in last_pos_text:
+                hole_diam_mm = 4.3
         want_power_header = (not want_esp32) and any(k in low for k in ("breakout", "output header", "power header"))
         if want_power_header:
             lines.extend(
@@ -529,8 +536,8 @@ class DemoProvider:
             lines.extend(
                 [
                     "",
-                    "# Corner M3 mounting holes",
-                    "b.add_mounting_holes(hole_diameter_mm=3.2)",
+                    f"# Corner mounting holes ({hole_diam_mm}mm drill)",
+                    f"b.add_mounting_holes(hole_diameter_mm={hole_diam_mm})",
                 ]
             )
 
