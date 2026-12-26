@@ -719,12 +719,13 @@ async function runAdvisorChat(message, { newBoard = false } = {}) {
   appendChatMessage("user", message, "Advisor");
   state.advisorHistory.push({ role: "user", text: message });
 
+  const reviewedBoardId = newBoard ? null : (state.board?.board_id || null);
   try {
     const res = await apiFetch("/api/chat/advise", {
       method: "POST",
       body: JSON.stringify({
         message,
-        board_id: newBoard ? null : (state.board?.board_id || null),
+        board_id: reviewedBoardId,
         provider: $("provider-select").value,
         history: state.advisorHistory.slice(-10),
         thread_id: threadId,
@@ -734,7 +735,7 @@ async function runAdvisorChat(message, { newBoard = false } = {}) {
     refreshMemory();
 
     state.advisorHistory.push({ role: "assistant", text: res.reply });
-    renderAdvisorResponseCard({ ...res, board_id: boardId || null }, message);
+    renderAdvisorResponseCard({ ...res, board_id: reviewedBoardId }, message);
 
     $("chat-feed").scrollTop = $("chat-feed").scrollHeight;
   } catch (err) {
