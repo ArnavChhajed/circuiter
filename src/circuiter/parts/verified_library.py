@@ -268,6 +268,8 @@ VERIFIED_PARTS: dict[str, VerifiedPartTemplate] = {
             PinSpec(number="24", name="VDD", electrical_type=PinElectricalType.POWER_IN, datasheet_ref="STM32F103 Datasheet DS5319"),
             PinSpec(number="30", name="PA9_TX", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="STM32F103 Datasheet DS5319"),
             PinSpec(number="31", name="PA10_RX", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="STM32F103 Datasheet DS5319"),
+            PinSpec(number="32", name="PA11_CAN_RX", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="STM32F103 Datasheet DS5319"),
+            PinSpec(number="33", name="PA12_CAN_TX", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="STM32F103 Datasheet DS5319"),
             PinSpec(number="34", name="SWDIO", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="STM32F103 Datasheet DS5319"),
             PinSpec(number="37", name="SWCLK", electrical_type=PinElectricalType.INPUT, datasheet_ref="STM32F103 Datasheet DS5319"),
             PinSpec(number="42", name="PB6_SCL", electrical_type=PinElectricalType.BIDIRECTIONAL, datasheet_ref="STM32F103 Datasheet DS5319"),

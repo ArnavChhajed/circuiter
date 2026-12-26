@@ -560,8 +560,8 @@ def build_expanded_synthetic_seeds() -> list["SyntheticSeedSpec"]:
                     'b.connect("GND", ("U2", "VSS"), ("R_BOOT", "2"), ("U_CAN", "GND"), ("U_CAN", "S"), ("J_CAN", "4"), is_power=True, voltage_v=0.0)\n'
                     'b.connect("STM_NRST", ("U2", "NRST"), ("R_RST", "2"))\n'
                     'b.connect("STM_BOOT0", ("U2", "BOOT0"), ("R_BOOT", "1"))\n'
-                    'b.connect("CAN_TX", ("U2", "PA9_TX"), ("U_CAN", "TXD"))\n'
-                    'b.connect("CAN_RX", ("U2", "PA10_RX"), ("U_CAN", "RXD"))\n'
+                    'b.connect("CAN_TX", ("U2", "PA12_CAN_TX"), ("U_CAN", "TXD"))\n'
+                    'b.connect("CAN_RX", ("U2", "PA11_CAN_RX"), ("U_CAN", "RXD"))\n'
                     'b.connect("CANH", ("U_CAN", "CANH"), ("R_TERM", "1"), ("J_CAN", "2"))\n'
                     'b.connect("CANL", ("U_CAN", "CANL"), ("R_TERM", "2"), ("J_CAN", "3"))\n'
                     "add_status_led(b)\n"
@@ -1383,8 +1383,8 @@ def build_expanded_synthetic_seeds() -> list["SyntheticSeedSpec"]:
                     'b.connect("STM_BOOT0", ("U2", "BOOT0"), ("R_BOOT", "1"))\n'
                     'b.connect("SWDIO", ("U2", "SWDIO"), ("J_SWD", "2"))\n'
                     'b.connect("SWCLK", ("U2", "SWCLK"), ("J_SWD", "3"))\n'
-                    'b.connect("CAN_TX", ("U2", "PA9_TX"), ("U_CAN", "TXD"))\n'
-                    'b.connect("CAN_RX", ("U2", "PA10_RX"), ("U_CAN", "RXD"))\n'
+                    'b.connect("CAN_TX", ("U2", "PA12_CAN_TX"), ("U_CAN", "TXD"))\n'
+                    'b.connect("CAN_RX", ("U2", "PA11_CAN_RX"), ("U_CAN", "RXD"))\n'
                     'b.connect("CANH", ("U_CAN", "CANH"), ("R_TERM", "1"), ("J_CAN", "2"))\n'
                     'b.connect("CANL", ("U_CAN", "CANL"), ("R_TERM", "2"), ("J_CAN", "3"))\n'
                     "b.add_mounting_holes(hole_diameter_mm=3.2, inset_mm=3.5)\n"
