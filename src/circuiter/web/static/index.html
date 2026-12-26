@@ -3,68 +3,113 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Circuiter Studio — AI PCB Design Engine</title>
+  <title>Circuiter Studio — AI Hardware Design Workspace</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">C</div>
-      <div>
-        <div class="brand-title">Circuiter Studio</div>
-        <div class="brand-sub">Natural Language &rarr; Verified KiCad &amp; JLCPCB Hardware</div>
-      </div>
+    <div class="topbar-left">
+      <a href="/" class="brand" title="Back to Circuiter Home">
+        <div class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="6" width="12" height="12" rx="2"/>
+            <path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Circuiter <span class="brand-badge">Studio</span></div>
+        </div>
+      </a>
+
+      <div class="divider-v"></div>
+
+      <select id="board-select" class="select-pill" title="Switch recent board">
+        <option value="">+ New Board</option>
+      </select>
+
+      <button class="btn btn-ghost btn-sm" id="btn-upload-zip" title="Import a zipped KiCad 8 project">Import .zip</button>
+      <input type="file" id="zip-upload-input" accept=".zip" class="hidden" />
     </div>
 
     <div class="status-pills" id="status-pills">
-      <span class="pill pill-muted" id="pill-kicad">KiCad: checking...</span>
-      <span class="pill pill-muted" id="pill-erc">ERC: —</span>
-      <span class="pill pill-muted" id="pill-drc">DRC: —</span>
-      <span class="pill pill-muted" id="pill-spec">Datasheet: —</span>
+      <span class="pill pill-muted" id="pill-kicad"><span class="dot"></span>KiCad</span>
+      <span class="pill pill-muted" id="pill-erc"><span class="dot"></span>ERC: —</span>
+      <span class="pill pill-muted" id="pill-drc"><span class="dot"></span>DRC: —</span>
+      <span class="pill pill-muted" id="pill-spec"><span class="dot"></span>Spec: —</span>
       <span class="pill pill-muted" id="pill-bom">BOM: —</span>
     </div>
 
     <div class="export-bar" id="export-bar">
-      <button class="btn btn-sm" id="btn-account" title="Sign in, register, or manage API keys for hosted /mcp">Account</button>
-      <button class="btn btn-sm" id="btn-reroute" disabled title="Run 2-layer copper autorouter">Re-Route</button>
-      <a class="btn btn-sm btn-accent disabled" id="dl-gerbers" href="#" download>Gerbers ZIP</a>
-      <a class="btn btn-sm disabled" id="dl-bom" href="#" download>BOM CSV</a>
-      <a class="btn btn-sm disabled" id="dl-cpl" href="#" download>CPL CSV</a>
-      <a class="btn btn-sm disabled" id="dl-pcb" href="#" download>.kicad_pcb</a>
-      <a class="btn btn-sm disabled" id="dl-sch" href="#" download>.kicad_sch</a>
+      <button class="btn btn-ghost btn-sm" id="btn-reroute" disabled title="Re-run 2-layer copper autorouter">Re-Route</button>
+      <div class="export-group">
+        <a class="btn btn-sm btn-emerald disabled" id="dl-gerbers" href="#" download>Gerbers</a>
+        <a class="btn btn-sm btn-ghost disabled" id="dl-bom" href="#" download>BOM</a>
+        <a class="btn btn-sm btn-ghost disabled" id="dl-cpl" href="#" download>CPL</a>
+        <a class="btn btn-sm btn-ghost disabled" id="dl-pcb" href="#" download>.kicad_pcb</a>
+        <a class="btn btn-sm btn-ghost disabled" id="dl-sch" href="#" download>.kicad_sch</a>
+      </div>
+      <button class="btn btn-sm btn-outline" id="btn-account" title="Sign in, register, or manage API keys">Account</button>
     </div>
   </header>
 
   <main class="workspace">
-    <!-- Left: Chat-to-Board & Edit Panel -->
+    <!-- LEFT: Hardware Advisor & Build Chat -->
     <section class="panel panel-left">
       <div class="panel-header">
-        <span>Design &amp; Edit Chat</span>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <button class="btn btn-xs" id="btn-upload-zip" title="Upload a zipped KiCad 8 project (.kicad_sch + .kicad_pcb)">Upload .zip</button>
-          <input type="file" id="zip-upload-input" accept=".zip" class="hidden" />
-          <select id="board-select" class="select-sm" title="Switch recent board">
-            <option value="">New Board</option>
-          </select>
+        <div class="segmented" id="chat-mode-switch" role="tablist">
+          <button class="seg-btn active" data-chatmode="advisor" title="Ask questions & get guided hardware recommendations before building">
+            <span class="seg-dot seg-dot-indigo"></span>Advisor
+          </button>
+          <button class="seg-btn" data-chatmode="build" title="Immediately generate or edit the PCB from your prompt">
+            <span class="seg-dot seg-dot-emerald"></span>Build / Edit
+          </button>
         </div>
+        <select id="provider-select" class="select-xs" title="LLM Provider">
+          <option value="demo">Demo (Keyless)</option>
+          <option value="auto">Auto (API Key)</option>
+          <option value="anthropic">Claude</option>
+          <option value="openai">OpenAI</option>
+          <option value="gemini">Gemini</option>
+        </select>
       </div>
 
       <div class="chat-feed" id="chat-feed">
-        <div class="empty-state" id="chat-empty">
-          <h3>Describe a circuit in plain English</h3>
-          <p>Circuiter writes deterministic Python Builder code, verifies real JLCPCB/LCSC parts, runs KiCad ERC/DRC + datasheet checks, autoroutes 2-layer copper, and explains every decision simply.</p>
+        <div class="advisor-welcome" id="chat-empty">
+          <div class="welcome-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2a7 7 0 0 1 7 7c0 2.6-1.4 4.8-3.5 6L15 18H9l-.5-3C6.4 13.8 5 11.6 5 9a7 7 0 0 1 7-7z"/>
+              <path d="M9 21h6"/>
+            </svg>
+          </div>
+          <h3>Hardware Design Copilot</h3>
+          <p>Tell me what you want to build. In <strong>Advisor</strong> mode, I'll ask about major engineering choices (power, MCU, sensors, mounting, JLCPCB cost) with clear recommendations before generating your schematic &amp; PCB.</p>
+
+          <div class="starter-label">Start from a curated blueprint</div>
           <div class="chip-group">
-            <button class="chip" data-prompt="ESP32-C3 Wi-Fi board with BME280 temperature and humidity sensor and green status LED">ESP32-C3 + BME280 Weather Node</button>
-            <button class="chip" data-prompt="USB-C 5V to 3.3V AMS1117 power supply board with green status LED">USB-C 3.3V Power Breakout</button>
-            <button class="chip" data-prompt="ESP32-C3 USB-C board with a tactile reset button">ESP32-C3 + Reset Button</button>
+            <button class="starter-card" data-prompt="Design a USB-C powered ESP32-C3 temperature and humidity sensor board with BME280, red alert LED, and M3 mounting holes">
+              <div class="starter-title">ESP32-C3 Weather &amp; Alert Node</div>
+              <div class="starter-sub">USB-C &middot; BME280 I2C &middot; Red Alert LED &middot; M3 Holes</div>
+            </button>
+            <button class="starter-card" data-prompt="Design a USB-C powered OLED display and Qwiic I2C controller board with ESP32-C3 and reset button">
+              <div class="starter-title">OLED + Qwiic Smart Controller</div>
+              <div class="starter-sub">ESP32-C3 &middot; SSD1306 OLED &middot; Qwiic Header &middot; Reset</div>
+            </button>
+            <button class="starter-card" data-prompt="Design a USB-C 5V to 3.3V regulated power breakout board with green status LED and mounting holes">
+              <div class="starter-title">USB-C 3.3V Power Breakout</div>
+              <div class="starter-sub">AMS1117-3.3 &middot; 4-Pin Output Header &middot; 100% Basic Parts</div>
+            </button>
           </div>
         </div>
       </div>
 
       <div class="quick-edits hidden" id="quick-edits">
         <span class="muted-label">Quick edits:</span>
-        <button class="chip chip-sm" data-edit="Add a green 3.3V status LED indicator">+ Status LED</button>
-        <button class="chip chip-sm" data-edit="Add a tactile reset push-button wired to ESP_EN">+ Reset Button</button>
+        <button class="chip-pill" data-edit="Add a green 3.3V status LED indicator">+ Status LED</button>
+        <button class="chip-pill" data-edit="Add a tactile reset push-button wired to ESP_EN">+ Reset Button</button>
+        <button class="chip-pill" id="btn-ask-review" title="Ask the Hardware Advisor to review this board and suggest improvements">Review Board</button>
       </div>
 
       <div class="job-progress hidden" id="job-progress">
@@ -76,76 +121,121 @@
       </div>
 
       <form class="chat-form" id="chat-form">
-        <div class="form-controls">
-          <select id="provider-select" class="select-sm" title="LLM provider">
-            <option value="demo">Demo (Keyless)</option>
-            <option value="auto">Auto (API Key)</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="openai">OpenAI</option>
-            <option value="gemini">Gemini</option>
-          </select>
-          <label class="toggle"><input type="checkbox" id="opt-route" checked /> Auto-route</label>
-          <label class="toggle" title="Preview edits as a Hardware Diff with Accept/Reject before committing"><input type="checkbox" id="opt-stage" /> Stage diff</label>
-          <label class="toggle" title="Off by default: only logs verified traces when you explicitly opt in"><input type="checkbox" id="opt-traces" /> Opt-in traces</label>
-        </div>
-        <div class="prompt-row">
-          <textarea id="prompt-input" rows="2" placeholder="Describe a new PCB, or ask to edit the current board..."></textarea>
-          <button type="submit" class="btn btn-primary" id="btn-submit">Build</button>
+        <div class="composer-box">
+          <textarea id="prompt-input" rows="2" placeholder="Describe your circuit idea, or ask for recommendations..."></textarea>
+          <div class="composer-footer">
+            <div class="composer-toggles">
+              <label class="toggle" title="Automatically route 2-layer copper traces"><input type="checkbox" id="opt-route" checked /> Route</label>
+              <label class="toggle" title="Preview edits as a Hardware Diff with Accept/Reject before committing"><input type="checkbox" id="opt-stage" /> Stage diff</label>
+              <label class="toggle" title="Off by default: only log verified traces when opted in"><input type="checkbox" id="opt-traces" /> Traces</label>
+            </div>
+            <button type="submit" class="btn btn-primary btn-send" id="btn-submit">Ask Advisor</button>
+          </div>
         </div>
       </form>
     </section>
 
-    <!-- Center: Interactive PCB & Schematic Canvas -->
+    <!-- CENTER: Dual Schematic + PCB + Split + 3D Workspace -->
     <section class="panel panel-center">
       <div class="panel-header canvas-toolbar">
-        <div class="view-tabs">
-          <button class="tab-btn active" data-canvas="pcb">2D PCB</button>
-          <button class="tab-btn" data-canvas="3d">3D Preview</button>
-          <button class="tab-btn" data-canvas="schematic">Schematic</button>
+        <div class="segmented view-tabs" role="tablist">
+          <button class="seg-btn" data-canvas="schematic">Schematic</button>
+          <button class="seg-btn active" data-canvas="pcb">PCB Layout</button>
+          <button class="seg-btn" data-canvas="split" title="View Schematic and PCB side-by-side with live cross-probing">Split View</button>
+          <button class="seg-btn" data-canvas="3d">3D</button>
         </div>
+
+        <div class="quick-find-wrap">
+          <input type="text" id="quick-find" class="quick-find" placeholder="Find ref / net (e.g. U1, 3V3)..." title="Jump to any component or net (Ctrl+K)" />
+        </div>
+
         <div class="layer-toggles" id="layer-toggles">
+          <select id="layer-preset" class="select-xs" title="Quick Layer Preset">
+            <option value="all">All Layers</option>
+            <option value="routing">Routing Focus</option>
+            <option value="placement">Placement Focus</option>
+            <option value="top">Top (F.Cu)</option>
+            <option value="bottom">Bottom (B.Cu)</option>
+          </select>
           <label class="layer-pill layer-fcu"><input type="checkbox" id="lyr-fcu" checked /> F.Cu</label>
           <label class="layer-pill layer-bcu"><input type="checkbox" id="lyr-bcu" checked /> B.Cu</label>
-          <label class="layer-pill"><input type="checkbox" id="lyr-pads" checked /> Pads</label>
+          <label class="layer-pill layer-pad"><input type="checkbox" id="lyr-pads" checked /> Pads</label>
+          <label class="layer-pill layer-pin"><input type="checkbox" id="lyr-pins" checked /> Pins</label>
           <label class="layer-pill"><input type="checkbox" id="lyr-silk" checked /> Silk</label>
-          <button class="btn btn-xs" id="btn-drag-parts" title="Drag footprints on the 2D PCB to reposition and auto re-route">Drag Parts: OFF</button>
+          <button class="btn btn-xs btn-ghost" id="btn-measure" title="Measure exact mm distance between two points on the PCB">Measure</button>
+          <button class="btn btn-xs btn-ghost" id="btn-drag-parts" title="Drag footprints to reposition and auto re-route">Drag</button>
         </div>
+
         <div class="layer-toggles hidden" id="controls-3d">
           <button class="btn btn-xs active" id="btn-3d-top">Top 3D</button>
           <button class="btn btn-xs" id="btn-3d-bottom">Bottom 3D</button>
-          <a class="btn btn-xs disabled" id="dl-glb" href="#" download>3D .glb</a>
+          <a class="btn btn-xs btn-emerald disabled" id="dl-glb" href="#" download>Export .glb</a>
         </div>
+
         <div class="zoom-controls">
-          <button class="btn btn-xs" id="zoom-out">-</button>
-          <button class="btn btn-xs" id="zoom-fit">Fit</button>
-          <button class="btn btn-xs" id="zoom-in">+</button>
+          <button class="btn btn-xs btn-ghost" id="zoom-out" title="Zoom out">&minus;</button>
+          <button class="btn btn-xs btn-ghost" id="zoom-fit" title="Fit board to view">Fit</button>
+          <button class="btn btn-xs btn-ghost" id="zoom-in" title="Zoom in">+</button>
         </div>
       </div>
 
       <div class="canvas-stage" id="canvas-stage">
+        <!-- Single-view SVG (Schematic or PCB) -->
         <svg id="pcb-svg" class="pcb-svg" xmlns="http://www.w3.org/2000/svg"></svg>
-        <div id="preview-3d-wrap" class="hidden" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:12px;">
-          <img id="preview-3d-img" alt="3D PCB Preview" style="max-width:100%;max-height:100%;border-radius:10px;border:1px solid #1e293b;" />
-        </div>
-        <div class="canvas-overlay" id="canvas-empty">
-          <div class="canvas-empty-card">
-            <div class="canvas-empty-title">No board loaded yet</div>
-            <div class="canvas-empty-sub">Pick a starter prompt on the left or describe your own low-voltage DC circuit (&le; 24V).</div>
+
+        <!-- Split View: Schematic (left) + PCB (right) side-by-side -->
+        <div id="split-stage" class="split-stage hidden">
+          <div class="split-pane">
+            <div class="split-label">SCHEMATIC DIAGRAM</div>
+            <svg id="split-sch-svg" class="pcb-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+          </div>
+          <div class="split-pane">
+            <div class="split-label">2D PCB LAYOUT (MM)</div>
+            <svg id="split-pcb-svg" class="pcb-svg" xmlns="http://www.w3.org/2000/svg"></svg>
           </div>
         </div>
-        <div class="net-banner hidden" id="net-banner">
-          <span>Highlighted net: <strong id="net-banner-name"></strong></span>
-          <button class="btn btn-xs" id="net-banner-clear">Clear</button>
+
+        <!-- 3D View -->
+        <div id="preview-3d-wrap" class="preview-3d-wrap hidden">
+          <img id="preview-3d-img" alt="3D PCB Preview" />
         </div>
+
+        <!-- Empty State -->
+        <div class="canvas-overlay" id="canvas-empty">
+          <div class="canvas-empty-card">
+            <div class="canvas-empty-badge">Ready to Design</div>
+            <div class="canvas-empty-title">Schematic &amp; PCB Canvas</div>
+            <div class="canvas-empty-sub">Chat with the Hardware Advisor on the left, pick a curated blueprint, or import a KiCad <code>.zip</code> project. Switch seamlessly between <strong>Schematic</strong>, <strong>PCB Layout</strong>, <strong>Split View</strong>, and <strong>3D</strong>.</div>
+          </div>
+        </div>
+
+        <!-- Net Highlight Banner -->
+        <div class="floating-banner hidden" id="net-banner">
+          <span class="net-dot"></span>
+          <span>Net: <strong id="net-banner-name"></strong></span>
+          <button class="btn btn-xs btn-ghost" id="net-banner-clear">Clear</button>
+        </div>
+
+        <!-- Ruler Measure Banner -->
+        <div class="floating-banner measure-banner hidden" id="measure-banner">
+          <span id="measure-text">Click two points on the PCB to measure distance (mm)</span>
+          <button class="btn btn-xs btn-ghost" id="measure-clear">Clear</button>
+        </div>
+
+        <!-- Floating Component / Pin Inspector Card (Cross-Probing) -->
+        <div class="comp-card hidden" id="comp-inspector"></div>
+
+        <!-- Hover Tooltip -->
         <div class="tooltip hidden" id="pcb-tooltip"></div>
       </div>
     </section>
 
-    <!-- Right: Plain-English Why, JLCPCB BOM, Hardware Diff, Builder Code -->
+    <!-- RIGHT: Inspector (Why, BOM & Cost, Pre-Fab, Diff, History, Code) -->
     <section class="panel panel-right">
       <div class="panel-header inspector-tabs">
         <button class="tab-btn active" data-tab="why">Why</button>
-        <button class="tab-btn" data-tab="bom">BOM</button>
+        <button class="tab-btn" data-tab="bom">BOM &amp; Cost</button>
+        <button class="tab-btn" data-tab="prefab">Pre-Fab</button>
         <button class="tab-btn" data-tab="diff">Diff</button>
         <button class="tab-btn" data-tab="history">History</button>
         <button class="tab-btn" data-tab="code">Code</button>
@@ -153,29 +243,38 @@
 
       <div class="inspector-body">
         <div class="tab-pane active" id="tab-why">
-          <p class="muted">Generate a board to see a plain-English walkthrough of every part, power rail, engineering trade-off, and datasheet check.</p>
+          <div class="empty-inspector">
+            <p class="muted">Generate a board to read a plain-English walkthrough of every component, power rail, engineering trade-off, and datasheet check.</p>
+          </div>
         </div>
 
         <div class="tab-pane" id="tab-bom">
+          <div id="cost-summary-wrap"></div>
           <div id="bom-table-wrap">
             <p class="muted">No components yet.</p>
           </div>
           <div class="part-search-box">
             <h4>Live JLCPCB / LCSC Part Search</h4>
             <form id="part-search-form" class="search-row">
-              <input type="text" id="part-search-input" placeholder="Search live JLCPCB stock (e.g. AMS1117, 10k 0603)..." />
+              <input type="text" id="part-search-input" placeholder="Search live stock (e.g. AMS1117, 10k 0603)..." />
               <button type="submit" class="btn btn-sm btn-primary">Search</button>
             </form>
             <div id="part-search-results" class="search-results"></div>
           </div>
         </div>
 
+        <div class="tab-pane" id="tab-prefab">
+          <div id="prefab-wrap">
+            <p class="muted">Generate a board to run the automated JLCPCB Pre-Fab Sign-Off Checklist (ERC, DRC, Datasheet checks, LCSC sourcing, voltage safety, and Gerber/BOM/CPL verification).</p>
+          </div>
+        </div>
+
         <div class="tab-pane" id="tab-diff">
-          <p class="muted">Make an edit to your board to inspect a PR-style hardware diff (components added/changed, net updates, BOM cost delta, and risk flags).</p>
+          <p class="muted">Edit your board to inspect a PR-style Hardware Diff (components added/changed, net updates, BOM cost delta, and electrical risk flags).</p>
         </div>
 
         <div class="tab-pane" id="tab-history">
-          <p class="muted">Board versions appear here as you design, edit, or reposition components. Restore any previous version with one click.</p>
+          <p class="muted">Board snapshots appear here as you design, edit, or drag components. Restore any previous version with one click.</p>
         </div>
 
         <div class="tab-pane" id="tab-code">
@@ -185,12 +284,12 @@
     </section>
   </main>
 
-  <!-- Account & API Keys Modal (Day 11) -->
+  <!-- Account & API Keys Modal -->
   <div class="modal-backdrop hidden" id="account-modal">
     <div class="modal-card">
       <div class="modal-header">
         <strong>Account &amp; Hosted API Keys</strong>
-        <button class="btn btn-xs" id="btn-close-account">&times;</button>
+        <button class="btn btn-xs btn-ghost" id="btn-close-account">&times;</button>
       </div>
       <div id="account-auth-forms">
         <div class="modal-tabs">
@@ -211,7 +310,7 @@
             <strong id="account-display-name"></strong>
             <div class="muted" id="account-email"></div>
           </div>
-          <button class="btn btn-xs" id="btn-logout">Sign Out</button>
+          <button class="btn btn-xs btn-ghost" id="btn-logout">Sign Out</button>
         </div>
         <div class="api-keys-section">
           <h4>API Keys (for hosted <code>/mcp</code> &amp; API clients)</h4>
