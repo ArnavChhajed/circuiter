@@ -6,9 +6,60 @@
   <title>Circuiter Studio — Words to Verified KiCad PCBs</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,500&display=swap" rel="stylesheet" />
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem("circuiter_theme");
+        document.documentElement.dataset.theme = (t === "dark") ? "dark" : "light";
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
   <style>
+    /* Default: Warm White & Espresso-Brown Human Design */
     :root {
+      color-scheme: light;
+      --bg: #faf7f2;
+      --surface-1: #ffffff;
+      --surface-2: #f4eee4;
+      --surface-3: #ebe2d5;
+      --border: rgba(66, 46, 28, 0.11);
+      --border-strong: rgba(66, 46, 28, 0.2);
+      --border-gold: rgba(154, 101, 48, 0.38);
+      --text: #241b13;
+      --text-2: #5d4d3e;
+      --muted: #8a7968;
+      --gold: #9a6530;
+      --gold-bright: #7c4f23;
+      --gold-dim: #b5834a;
+      --gold-soft: rgba(154, 101, 48, 0.1);
+      --emerald: #1f7a53;
+      --emerald-soft: rgba(31, 122, 83, 0.1);
+      --nav-bg: rgba(250, 247, 242, 0.84);
+      --atmo-glow: rgba(176, 126, 74, 0.14);
+      --atmo-dot: rgba(94, 72, 50, 0.09);
+      --brand-bg: linear-gradient(145deg, #3b2a1d 0%, #241a12 100%);
+      --brand-fg: #f3dec0;
+      --btn-bg: #ffffff;
+      --btn-gold-bg: linear-gradient(135deg, #3c2b1e 0%, #281c13 100%);
+      --btn-gold-hover: linear-gradient(135deg, #4f3928 0%, #342419 100%);
+      --btn-gold-border: #2c1f15;
+      --btn-gold-text: #faf5ed;
+      --headline-grad: linear-gradient(135deg, #9a6530 0%, #7c4f23 55%, #5b3716 100%);
+      --prompt-bg: #ffffff;
+      --prompt-shadow: 0 14px 36px rgba(45, 30, 16, 0.09), 0 1px 2px rgba(45, 30, 16, 0.05);
+      --code-bg: #231b14;
+      --code-fg: #efe8dc;
+      --font-display: "Newsreader", Georgia, "Times New Roman", serif;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    /* Alternate Theme: Obsidian Black & Subtle ENIG Gold */
+    :root[data-theme="dark"] {
+      color-scheme: dark;
       --bg: #070709;
       --surface-1: #0d0d11;
       --surface-2: #131319;
@@ -25,8 +76,22 @@
       --gold-soft: rgba(212, 175, 95, 0.1);
       --emerald: #34d399;
       --emerald-soft: rgba(52, 211, 153, 0.1);
-      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --nav-bg: rgba(7, 7, 9, 0.78);
+      --atmo-glow: rgba(212, 175, 95, 0.11);
+      --atmo-dot: rgba(255, 255, 255, 0.055);
+      --brand-bg: linear-gradient(145deg, #1b1812 0%, #0d0d11 100%);
+      --brand-fg: #ecd193;
+      --btn-bg: rgba(255, 255, 255, 0.03);
+      --btn-gold-bg: linear-gradient(135deg, #e6c982 0%, #c9a14a 55%, #a98130 100%);
+      --btn-gold-hover: linear-gradient(135deg, #ecd193 0%, #d4af5f 55%, #b58c38 100%);
+      --btn-gold-border: rgba(236, 209, 147, 0.65);
+      --btn-gold-text: #0b0905;
+      --headline-grad: linear-gradient(135deg, #f3dfa8 0%, #d4af5f 52%, #a88234 100%);
+      --prompt-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.015));
+      --prompt-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(212, 175, 95, 0.06);
+      --code-bg: #09090c;
+      --code-fg: #d8d5cc;
+      --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
 
     * { box-sizing: border-box; }
@@ -48,8 +113,8 @@
       pointer-events: none;
       z-index: -1;
       background-image:
-        radial-gradient(ellipse 68% 42% at 50% -6%, rgba(212, 175, 95, 0.11), transparent 68%),
-        radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+        radial-gradient(ellipse 68% 42% at 50% -6%, var(--atmo-glow), transparent 68%),
+        radial-gradient(var(--atmo-dot) 1px, transparent 1px);
       background-size: 100% 100%, 28px 28px;
       mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 55%, rgba(0, 0, 0, 0.15) 100%);
     }
@@ -62,7 +127,7 @@
       position: sticky;
       top: 0;
       z-index: 50;
-      background: rgba(7, 7, 9, 0.78);
+      background: var(--nav-bg);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
       border-bottom: 1px solid var(--border);
@@ -86,13 +151,13 @@
       width: 30px;
       height: 30px;
       border-radius: 8px;
-      background: linear-gradient(145deg, #1b1812 0%, #0d0d11 100%);
+      background: var(--brand-bg);
       border: 1px solid var(--border-gold);
-      color: var(--gold-bright);
+      color: var(--brand-fg);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 0 18px rgba(212, 175, 95, 0.16), inset 0 1px 0 rgba(236, 209, 147, 0.25);
+      box-shadow: 0 2px 12px rgba(154, 101, 48, 0.16);
     }
     .brand-tag {
       font-family: var(--font-mono);
@@ -134,7 +199,7 @@
       font-weight: 500;
       font-size: 13.5px;
       border: 1px solid var(--border-strong);
-      background: rgba(255, 255, 255, 0.03);
+      background: var(--btn-bg);
       color: var(--text);
       cursor: pointer;
       transition: border-color 0.16s ease, background 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
@@ -142,20 +207,20 @@
     }
     .btn:hover {
       border-color: var(--border-gold);
-      background: rgba(212, 175, 95, 0.07);
+      background: var(--gold-soft);
       transform: translateY(-1px);
     }
     .btn-gold {
-      background: linear-gradient(135deg, #e6c982 0%, #c9a14a 55%, #a98130 100%);
-      border-color: rgba(236, 209, 147, 0.65);
-      color: #0b0905;
+      background: var(--btn-gold-bg);
+      border-color: var(--btn-gold-border);
+      color: var(--btn-gold-text);
       font-weight: 600;
-      box-shadow: 0 6px 24px rgba(212, 175, 95, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      box-shadow: 0 6px 22px rgba(45, 30, 16, 0.14);
     }
     .btn-gold:hover {
-      filter: brightness(1.06);
-      background: linear-gradient(135deg, #ecd193 0%, #d4af5f 55%, #b58c38 100%);
-      box-shadow: 0 8px 28px rgba(212, 175, 95, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+      filter: brightness(1.05);
+      background: var(--btn-gold-hover);
+      box-shadow: 0 8px 26px rgba(45, 30, 16, 0.2);
     }
     .btn-ghost {
       border-color: transparent;
@@ -165,7 +230,7 @@
     .btn-ghost:hover {
       color: var(--text);
       border-color: var(--border);
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--gold-soft);
     }
 
     /* Hero */
@@ -201,16 +266,17 @@
     }
 
     h1 {
-      font-size: clamp(38px, 5.6vw, 66px);
-      font-weight: 700;
-      line-height: 1.04;
-      letter-spacing: -0.04em;
+      font-family: var(--font-display);
+      font-size: clamp(40px, 5.8vw, 68px);
+      font-weight: 600;
+      line-height: 1.05;
+      letter-spacing: -0.03em;
       margin: 0 auto 20px;
       max-width: 840px;
       color: var(--text);
     }
     .gold-gradient {
-      background: linear-gradient(135deg, #f3dfa8 0%, #d4af5f 52%, #a88234 100%);
+      background: var(--headline-grad);
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
       background-clip: text;
@@ -230,17 +296,17 @@
       margin: 0 auto 14px;
       padding: 6px;
       border-radius: 14px;
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.015));
+      background: var(--prompt-bg);
       border: 1px solid var(--border-strong);
       display: flex;
       gap: 8px;
       align-items: center;
-      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(212, 175, 95, 0.06);
+      box-shadow: var(--prompt-shadow);
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
     .prompt-shell:focus-within {
       border-color: var(--border-gold);
-      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6), 0 0 0 3px rgba(212, 175, 95, 0.12);
+      box-shadow: var(--prompt-shadow), 0 0 0 3px var(--gold-soft);
     }
     .prompt-shell input {
       flex: 1;
@@ -281,9 +347,9 @@
     .showcase-frame {
       position: relative;
       border-radius: 18px;
-      background: linear-gradient(180deg, #111116 0%, #09090c 100%);
+      background: var(--surface-1);
       border: 1px solid var(--border-strong);
-      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(212, 175, 95, 0.12);
+      box-shadow: var(--prompt-shadow);
       overflow: hidden;
       text-align: left;
     }
@@ -561,7 +627,7 @@
     .demo-card:hover {
       border-color: var(--border-gold);
       transform: translateY(-2px);
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+      box-shadow: var(--prompt-shadow);
     }
     .demo-kicker {
       font-family: var(--font-mono);
@@ -612,9 +678,9 @@
       font-family: var(--font-mono);
       font-size: 12.5px;
       line-height: 1.65;
-      color: #d8d5cc;
+      color: var(--code-fg);
       overflow-x: auto;
-      background: #09090c;
+      background: var(--code-bg);
     }
     .code-body .c-muted { color: var(--muted); }
     .code-body .c-gold { color: var(--gold-bright); }
@@ -682,6 +748,7 @@
           <a class="nav-link" href="#mcp">MCP &amp; CLI</a>
           <a class="nav-link" href="/pricing">Pricing</a>
           <div class="nav-actions">
+            <button type="button" class="btn btn-ghost" id="btn-theme-toggle" title="Switch between Warm Light and Obsidian &amp; Gold Dark themes">Dark</button>
             <a class="btn btn-ghost" id="nav-login" href="/studio?auth=login">Log In</a>
             <a class="btn btn-gold" id="nav-signup" href="/studio?auth=register">Sign Up</a>
             <a class="btn btn-gold" id="nav-studio" href="/studio" style="display:none;">Launch Studio &rarr;</a>
@@ -1025,6 +1092,20 @@ Authorization: Bearer <span class="c-gold">circ_...</span></pre>
     });
     document.querySelectorAll(".quick-chip").forEach((chip) => {
       chip.addEventListener("click", () => launchWithPrompt(chip.dataset.prompt || ""));
+    });
+
+    // Sync theme toggle across landing, Studio, and pricing
+    const themeToggle = document.getElementById("btn-theme-toggle");
+    const syncThemeBtn = () => {
+      const isDark = document.documentElement.dataset.theme === "dark";
+      if (themeToggle) themeToggle.textContent = isDark ? "Light" : "Dark";
+    };
+    syncThemeBtn();
+    themeToggle?.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("circuiter_theme", next); } catch {}
+      syncThemeBtn();
     });
 
     // Subtle cursor-tracking gold spotlight on Bento cards

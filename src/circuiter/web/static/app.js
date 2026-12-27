@@ -1666,18 +1666,38 @@ function renderSchematicSvg(ir, svgEl) {
   const vy = (maxY - vh) / 2 - state.schPanY;
   svg.setAttribute("viewBox", `${vx} ${vy} ${vw} ${vh}`);
 
+  const isDark = (document.documentElement.dataset.theme === "dark");
+  const schBg = isDark ? "#0a0e17" : "#fdfbf7";
+  const schGridStroke = isDark ? "rgba(148,163,184,0.06)" : "rgba(120,92,62,0.09)";
+  const schFrameStroke = isDark ? "rgba(148,163,184,0.22)" : "rgba(120,92,62,0.28)";
+  const schBlockFill = isDark ? "#121826" : "#ffffff";
+  const schBlockStroke = isDark ? "#38bdf8" : "#8c5c2c";
+  const schBlockSelStroke = isDark ? "#818cf8" : "#b45309";
+  const schHeadUsbc = isDark ? "#1e3a5f" : "#efe5d7";
+  const schHeadDef = isDark ? "#1a2338" : "#f5efe6";
+  const schHeadLine = isDark ? "rgba(56,189,248,0.3)" : "rgba(140,92,44,0.25)";
+  const schRefColor = isDark ? "#f8fafc" : "#241b13";
+  const schValColor = isDark ? "#7dd3fc" : "#7c4f23";
+  const schPinLine = isDark ? "#cbd5e1" : "#5c4b3c";
+  const schPinNum = isDark ? "#94a3b8" : "#857363";
+  const schPinName = isDark ? "#e2e8f0" : "#2b2118";
+  const schTbFill = isDark ? "#0e1118" : "#f6f0e6";
+  const schTbStroke = isDark ? "rgba(148,163,184,0.35)" : "rgba(120,92,62,0.32)";
+
   let content = `
     <defs>
       <pattern id="sch-grid" width="20" height="20" patternUnits="userSpaceOnUse">
-        <path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(148,163,184,0.06)" stroke-width="1" />
+        <path d="M 20 0 L 0 0 0 20" fill="none" stroke="${schGridStroke}" stroke-width="1" />
       </pattern>
     </defs>
-    <rect x="${vx - 400}" y="${vy - 400}" width="${vw + 800}" height="${vh + 800}" fill="#0a0e17" />
-    <rect x="12" y="12" width="${maxX - 24}" height="${maxY - 24}" rx="6" fill="url(#sch-grid)" stroke="rgba(148,163,184,0.22)" stroke-width="1.5" />
+    <rect x="${vx - 400}" y="${vy - 400}" width="${vw + 800}" height="${vh + 800}" fill="${schBg}" />
+    <rect x="12" y="12" width="${maxX - 24}" height="${maxY - 24}" rx="6" fill="url(#sch-grid)" stroke="${schFrameStroke}" stroke-width="1.5" />
   `;
 
   // Draw Orthogonal Manhattan Signal Wires (non-power nets)
-  const wirePalette = ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#22d3ee"];
+  const wirePalette = isDark
+    ? ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#22d3ee"]
+    : ["#1d5ca3", "#7c4f23", "#1f7a53", "#b45309", "#9f2d56", "#0e7490"];
   let wireIdx = 0;
   for (const n of nets) {
     if (netIsPower[n.name]) continue; // Power & GND use crisp rail symbols instead of spaghetti!
@@ -1800,28 +1820,28 @@ function renderSchematicSvg(ir, svgEl) {
       if (a2) content += renderPowerFlag(a2.x, a2.y, "right", a2.net);
     } else {
       // Multi-pin KiCad-style IC / Connector Block
-      content += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="#121826" stroke="${isSel ? "#818cf8" : "#38bdf8"}" stroke-width="${isSel ? 2.4 : 1.6}" />`;
-      content += `<rect x="${x}" y="${y}" width="${w}" height="24" rx="6" fill="${kind === "usbc" ? "#1e3a5f" : "#1a2338"}" />`;
-      content += `<line x1="${x}" y1="${y + 24}" x2="${x + w}" y2="${y + 24}" stroke="rgba(56,189,248,0.3)" stroke-width="1" />`;
-      content += `<text x="${x + 8}" y="${y + 16}" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">${escapeHtml(c.ref)}</text>`;
-      content += `<text x="${x + w - 8}" y="${y + 16}" text-anchor="end" fill="#7dd3fc" font-size="10" font-weight="600" font-family="Inter, sans-serif">${escapeHtml((c.value || c.name).slice(0, 14))}</text>`;
+      content += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${schBlockFill}" stroke="${isSel ? schBlockSelStroke : schBlockStroke}" stroke-width="${isSel ? 2.4 : 1.6}" />`;
+      content += `<rect x="${x}" y="${y}" width="${w}" height="24" rx="6" fill="${kind === "usbc" ? schHeadUsbc : schHeadDef}" />`;
+      content += `<line x1="${x}" y1="${y + 24}" x2="${x + w}" y2="${y + 24}" stroke="${schHeadLine}" stroke-width="1" />`;
+      content += `<text x="${x + 8}" y="${y + 16}" fill="${schRefColor}" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">${escapeHtml(c.ref)}</text>`;
+      content += `<text x="${x + w - 8}" y="${y + 16}" text-anchor="end" fill="${schValColor}" font-size="10" font-weight="600" font-family="Inter, sans-serif">${escapeHtml((c.value || c.name).slice(0, 14))}</text>`;
 
       // Left pins
       for (const p of item.leftPins || []) {
         const pt = pinCoords[`${c.ref}::${p.number}`];
         if (!pt) continue;
-        content += `<line x1="${pt.x}" y1="${pt.y}" x2="${x}" y2="${pt.y}" stroke="#cbd5e1" stroke-width="1.6" />`;
-        content += `<text x="${x - 5}" y="${pt.y - 3}" text-anchor="end" fill="#94a3b8" font-size="8.5" font-family="JetBrains Mono, monospace">${escapeHtml(p.number)}</text>`;
-        content += `<text x="${x + 7}" y="${pt.y + 3.5}" fill="#e2e8f0" font-size="9.5" font-weight="600" font-family="JetBrains Mono, monospace">${escapeHtml((p.name || p.number).slice(0, 10))}</text>`;
+        content += `<line x1="${pt.x}" y1="${pt.y}" x2="${x}" y2="${pt.y}" stroke="${schPinLine}" stroke-width="1.6" />`;
+        content += `<text x="${x - 5}" y="${pt.y - 3}" text-anchor="end" fill="${schPinNum}" font-size="8.5" font-family="JetBrains Mono, monospace">${escapeHtml(p.number)}</text>`;
+        content += `<text x="${x + 7}" y="${pt.y + 3.5}" fill="${schPinName}" font-size="9.5" font-weight="600" font-family="JetBrains Mono, monospace">${escapeHtml((p.name || p.number).slice(0, 10))}</text>`;
         content += renderPowerFlag(pt.x, pt.y, "left", pt.net);
       }
       // Right pins
       for (const p of item.rightPins || []) {
         const pt = pinCoords[`${c.ref}::${p.number}`];
         if (!pt) continue;
-        content += `<line x1="${x + w}" y1="${pt.y}" x2="${pt.x}" y2="${pt.y}" stroke="#cbd5e1" stroke-width="1.6" />`;
-        content += `<text x="${x + w + 5}" y="${pt.y - 3}" text-anchor="start" fill="#94a3b8" font-size="8.5" font-family="JetBrains Mono, monospace">${escapeHtml(p.number)}</text>`;
-        content += `<text x="${x + w - 7}" y="${pt.y + 3.5}" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-weight="600" font-family="JetBrains Mono, monospace">${escapeHtml((p.name || p.number).slice(0, 10))}</text>`;
+        content += `<line x1="${x + w}" y1="${pt.y}" x2="${pt.x}" y2="${pt.y}" stroke="${schPinLine}" stroke-width="1.6" />`;
+        content += `<text x="${x + w + 5}" y="${pt.y - 3}" text-anchor="start" fill="${schPinNum}" font-size="8.5" font-family="JetBrains Mono, monospace">${escapeHtml(p.number)}</text>`;
+        content += `<text x="${x + w - 7}" y="${pt.y + 3.5}" text-anchor="end" fill="${schPinName}" font-size="9.5" font-weight="600" font-family="JetBrains Mono, monospace">${escapeHtml((p.name || p.number).slice(0, 10))}</text>`;
         content += renderPowerFlag(pt.x, pt.y, "right", pt.net);
       }
     }
@@ -1834,10 +1854,10 @@ function renderSchematicSvg(ir, svgEl) {
   const tbX = maxX - tbW - 22, tbY = maxY - tbH - 22;
   content += `
     <g pointer-events="none">
-      <rect x="${tbX}" y="${tbY}" width="${tbW}" height="${tbH}" rx="4" fill="#0e1118" stroke="rgba(148,163,184,0.35)" stroke-width="1.2" />
-      <line x1="${tbX}" y1="${tbY + 26}" x2="${tbX + tbW}" y2="${tbY + 26}" stroke="rgba(148,163,184,0.22)" stroke-width="1" />
-      <text x="${tbX + 10}" y="${tbY + 17}" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">${escapeHtml((ir.project_name || "Circuiter Board").slice(0, 26))}</text>
-      <text x="${tbX + 10}" y="${tbY + 43}" fill="#94a3b8" font-size="9.5" font-family="Inter, sans-serif">${comps.length} Parts &middot; ${nets.length} Nets &middot; Circuiter Studio</text>
+      <rect x="${tbX}" y="${tbY}" width="${tbW}" height="${tbH}" rx="4" fill="${schTbFill}" stroke="${schTbStroke}" stroke-width="1.2" />
+      <line x1="${tbX}" y1="${tbY + 26}" x2="${tbX + tbW}" y2="${tbY + 26}" stroke="${schHeadLine}" stroke-width="1" />
+      <text x="${tbX + 10}" y="${tbY + 17}" fill="${schRefColor}" font-size="11.5" font-weight="700" font-family="JetBrains Mono, monospace">${escapeHtml((ir.project_name || "Circuiter Board").slice(0, 26))}</text>
+      <text x="${tbX + 10}" y="${tbY + 43}" fill="${schPinNum}" font-size="9.5" font-family="Inter, sans-serif">${comps.length} Parts &middot; ${nets.length} Nets &middot; Circuiter Studio</text>
     </g>
   `;
 
@@ -2591,6 +2611,89 @@ function resetWorkspaceUI() {
     $("prompt-input").value = urlPrompt;
     $("prompt-input").focus();
   }
+
+  initThemeAndSettings();
+}
+
+function getActiveTheme() {
+  try {
+    return localStorage.getItem("circuiter_theme") === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function applyTheme(theme, { persist = true } = {}) {
+  const normalized = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = normalized;
+  if (persist) {
+    try {
+      localStorage.setItem("circuiter_theme", normalized);
+    } catch {}
+  }
+  document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+    const active = btn.dataset.themeChoice === normalized;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  if (state.board) renderCanvas();
+}
+
+function initThemeAndSettings() {
+  const modal = $("settings-modal");
+  const syncFromWorkspace = () => {
+    if ($("settings-provider") && $("provider-select")) {
+      $("settings-provider").value = $("provider-select").value;
+    }
+    if ($("settings-opt-route") && $("opt-route")) {
+      $("settings-opt-route").checked = $("opt-route").checked;
+    }
+    if ($("settings-opt-stage") && $("opt-stage")) {
+      $("settings-opt-stage").checked = $("opt-stage").checked;
+    }
+    if ($("settings-opt-traces") && $("opt-traces")) {
+      $("settings-opt-traces").checked = $("opt-traces").checked;
+    }
+    applyTheme(getActiveTheme(), { persist: false });
+  };
+
+  const openSettings = () => {
+    syncFromWorkspace();
+    modal?.classList.remove("hidden");
+  };
+  const closeSettings = () => modal?.classList.add("hidden");
+
+  $("btn-settings")?.addEventListener("click", openSettings);
+  $("btn-chat-settings")?.addEventListener("click", openSettings);
+  $("btn-close-settings")?.addEventListener("click", closeSettings);
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) closeSettings();
+  });
+
+  document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+    btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice, { persist: true }));
+  });
+
+  $("settings-provider")?.addEventListener("change", (e) => {
+    if ($("provider-select")) $("provider-select").value = e.target.value;
+  });
+  $("provider-select")?.addEventListener("change", (e) => {
+    if ($("settings-provider")) $("settings-provider").value = e.target.value;
+  });
+  [
+    ["settings-opt-route", "opt-route"],
+    ["settings-opt-stage", "opt-stage"],
+    ["settings-opt-traces", "opt-traces"],
+  ].forEach(([sId, wId]) => {
+    $(sId)?.addEventListener("change", (e) => {
+      if ($(wId)) $(wId).checked = e.target.checked;
+    });
+    $(wId)?.addEventListener("change", (e) => {
+      if ($(sId)) $(sId).checked = e.target.checked;
+    });
+  });
+
+  applyTheme(getActiveTheme(), { persist: false });
 }
 
 init();

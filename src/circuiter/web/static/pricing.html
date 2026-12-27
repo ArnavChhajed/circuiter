@@ -6,9 +6,58 @@
   <title>Pricing &amp; Credits — Circuiter</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet" />
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem("circuiter_theme");
+        document.documentElement.dataset.theme = (t === "dark") ? "dark" : "light";
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
   <style>
+    /* Default: Warm White & Espresso-Brown Human Design */
     :root {
+      color-scheme: light;
+      --bg: #faf7f2;
+      --surface-1: #ffffff;
+      --surface-2: #f4eee4;
+      --surface-3: #e8dfd2;
+      --border: rgba(66, 46, 28, 0.11);
+      --border-strong: rgba(66, 46, 28, 0.2);
+      --border-gold: rgba(154, 101, 48, 0.38);
+      --text: #241b13;
+      --text-2: #5d4d3e;
+      --text-3: #8a7968;
+      --gold: #9a6530;
+      --gold-bright: #7c4f23;
+      --gold-soft: rgba(154, 101, 48, 0.1);
+      --green: #1f7a53;
+      --red: #b22a3e;
+      --amber: #94520c;
+      --nav-bg: rgba(250, 247, 242, 0.86);
+      --atmo-glow: rgba(176, 126, 74, 0.13);
+      --atmo-grid: rgba(94, 72, 50, 0.035);
+      --brand-bg: linear-gradient(145deg, #3b2a1d 0%, #241a12 100%);
+      --brand-fg: #f3dec0;
+      --btn-gold-bg: linear-gradient(135deg, #3c2b1e 0%, #281c13 100%);
+      --btn-gold-text: #faf5ed;
+      --btn-gold-border: #2c1f15;
+      --headline-grad: linear-gradient(135deg, #9a6530, #7c4f23 55%, #5b3716);
+      --meter-grad: linear-gradient(90deg, #9a6530, #c49257);
+      --banner-ok-fg: #166544;
+      --banner-warn-fg: #94520c;
+      --banner-err-fg: #b22a3e;
+      --font-display: "Newsreader", Georgia, "Times New Roman", serif;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, monospace;
+    }
+
+    /* Alternate Theme: Obsidian Black & Subtle ENIG Gold */
+    :root[data-theme="dark"] {
+      color-scheme: dark;
       --bg: #070709;
       --surface-1: #0e0e12;
       --surface-2: #15151b;
@@ -25,8 +74,20 @@
       --green: #34d399;
       --red: #f87171;
       --amber: #fbbf24;
-      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
-      --font-mono: "JetBrains Mono", ui-monospace, monospace;
+      --nav-bg: rgba(7, 7, 9, 0.82);
+      --atmo-glow: rgba(212, 175, 95, 0.11);
+      --atmo-grid: rgba(255, 255, 255, 0.018);
+      --brand-bg: linear-gradient(135deg, rgba(236, 209, 147, 0.22), rgba(212, 175, 95, 0.06));
+      --brand-fg: #ecd193;
+      --btn-gold-bg: linear-gradient(180deg, #e5c67d, #c69d49);
+      --btn-gold-text: #090806;
+      --btn-gold-border: rgba(236, 209, 147, 0.6);
+      --headline-grad: linear-gradient(135deg, #f6e2b3, #d4af5f 55%, #b88e3d);
+      --meter-grad: linear-gradient(90deg, #b88e3d, #ecd193);
+      --banner-ok-fg: #a7f3d0;
+      --banner-warn-fg: #fde68a;
+      --banner-err-fg: #fecaca;
+      --font-display: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -43,9 +104,9 @@
       inset: 0;
       pointer-events: none;
       background:
-        radial-gradient(ellipse 65% 42% at 50% -10%, rgba(212, 175, 95, 0.11), transparent 70%),
-        linear-gradient(to right, rgba(255,255,255,0.018) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(255,255,255,0.018) 1px, transparent 1px);
+        radial-gradient(ellipse 65% 42% at 50% -10%, var(--atmo-glow), transparent 70%),
+        linear-gradient(to right, var(--atmo-grid) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--atmo-grid) 1px, transparent 1px);
       background-size: auto, 64px 64px, 64px 64px;
       z-index: 0;
     }
@@ -57,7 +118,7 @@
       position: sticky;
       top: 0;
       z-index: 20;
-      background: rgba(7, 7, 9, 0.82);
+      background: var(--nav-bg);
       backdrop-filter: blur(14px);
       border-bottom: 1px solid var(--border);
     }
@@ -74,10 +135,10 @@
     .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -0.02em; font-size: 16px; }
     .brand-mark {
       width: 28px; height: 28px; border-radius: 8px;
-      background: linear-gradient(135deg, rgba(236, 209, 147, 0.22), rgba(212, 175, 95, 0.06));
+      background: var(--brand-bg);
       border: 1px solid var(--border-gold);
       display: inline-flex; align-items: center; justify-content: center;
-      color: var(--gold-bright); font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+      color: var(--brand-fg); font-family: var(--font-mono); font-size: 12px; font-weight: 700;
     }
     .nav-links { display: flex; align-items: center; gap: 22px; font-size: 13.5px; color: var(--text-2); }
     .nav-links a:hover, .nav-links a.active { color: var(--gold-bright); }
@@ -92,10 +153,10 @@
     }
     .btn:hover { border-color: var(--border-gold); color: var(--gold-bright); }
     .btn-gold {
-      background: linear-gradient(180deg, #e5c67d, #c69d49);
-      color: #090806; border-color: rgba(236, 209, 147, 0.6);
+      background: var(--btn-gold-bg);
+      color: var(--btn-gold-text); border-color: var(--btn-gold-border);
     }
-    .btn-gold:hover { filter: brightness(1.06); color: #090806; }
+    .btn-gold:hover { filter: brightness(1.06); color: var(--btn-gold-text); }
     .btn-ghost { background: transparent; border-color: var(--border); color: var(--text-2); }
     .btn-ghost:hover { color: var(--text); border-color: var(--border-strong); }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -109,11 +170,12 @@
       padding: 5px 12px; border-radius: 999px; margin-bottom: 16px;
     }
     h1 {
+      font-family: var(--font-display);
       margin: 0 auto 14px; max-width: 740px;
-      font-size: clamp(32px, 4.5vw, 50px); font-weight: 700; letter-spacing: -0.035em; line-height: 1.08;
+      font-size: clamp(34px, 4.7vw, 52px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.08;
     }
     .gold-text {
-      background: linear-gradient(135deg, #f6e2b3, #d4af5f 55%, #b88e3d);
+      background: var(--headline-grad);
       -webkit-background-clip: text; background-clip: text; color: transparent;
     }
     .hero p { margin: 0 auto; max-width: 620px; font-size: 15.5px; color: var(--text-2); line-height: 1.6; }
@@ -124,9 +186,9 @@
       font-size: 13.5px; display: none; align-items: center; justify-content: space-between; gap: 12px;
     }
     .banner.show { display: flex; }
-    .banner.success { background: rgba(52, 211, 153, 0.1); border: 1px solid rgba(52, 211, 153, 0.35); color: #a7f3d0; }
-    .banner.warn { background: rgba(251, 191, 36, 0.1); border: 1px solid rgba(251, 191, 36, 0.35); color: #fde68a; }
-    .banner.error { background: rgba(248, 113, 113, 0.1); border: 1px solid rgba(248, 113, 113, 0.35); color: #fecaca; }
+    .banner.success { background: rgba(31, 122, 83, 0.1); border: 1px solid rgba(31, 122, 83, 0.35); color: var(--banner-ok-fg); }
+    .banner.warn { background: rgba(180, 105, 22, 0.1); border: 1px solid rgba(180, 105, 22, 0.35); color: var(--banner-warn-fg); }
+    .banner.error { background: rgba(196, 59, 78, 0.1); border: 1px solid rgba(196, 59, 78, 0.35); color: var(--banner-err-fg); }
 
     /* Cards & Grids */
     .grid-2 { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 18px; margin-top: 28px; }
@@ -152,7 +214,7 @@
     .meter-head .lbl { color: var(--text-2); }
     .meter-head .val { font-family: var(--font-mono); color: var(--gold-bright); font-weight: 600; }
     .meter-bar { height: 7px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
-    .meter-fill { height: 100%; background: linear-gradient(90deg, #b88e3d, #ecd193); border-radius: 999px; transition: width 0.25s ease; }
+    .meter-fill { height: 100%; background: var(--meter-grad); border-radius: 999px; transition: width 0.25s ease; }
     .stat-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
     .stat-box {
       background: var(--surface-2); border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px;
@@ -260,9 +322,12 @@
         <a href="/studio">Studio</a>
         <a href="/pricing" class="active">Pricing &amp; Credits</a>
       </div>
-      <div class="nav-actions" id="nav-auth">
-        <a class="btn btn-ghost" href="/studio?auth=login">Log In</a>
-        <a class="btn btn-gold" href="/studio?auth=register">Sign Up Free</a>
+      <div class="nav-actions">
+        <button type="button" class="btn btn-ghost" id="btn-theme-toggle" title="Switch between Warm Light and Obsidian &amp; Gold Dark themes">Dark</button>
+        <div class="nav-actions" id="nav-auth">
+          <a class="btn btn-ghost" href="/studio?auth=login">Log In</a>
+          <a class="btn btn-gold" href="/studio?auth=register">Sign Up Free</a>
+        </div>
       </div>
     </div>
   </nav>
@@ -756,6 +821,19 @@
       $("zelle-sender").value = "";
       $("zelle-note").value = "";
       loadAll();
+    });
+
+    const themeToggle = $("btn-theme-toggle");
+    const syncThemeBtn = () => {
+      const isDark = document.documentElement.dataset.theme === "dark";
+      if (themeToggle) themeToggle.textContent = isDark ? "Light" : "Dark";
+    };
+    syncThemeBtn();
+    themeToggle?.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("circuiter_theme", next); } catch {}
+      syncThemeBtn();
     });
 
     loadAll();
