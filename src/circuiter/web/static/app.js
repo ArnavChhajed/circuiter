@@ -1683,6 +1683,10 @@ function renderSchematicSvg(ir, svgEl) {
   const schPinName = isDark ? "#e2e8f0" : "#2b2118";
   const schTbFill = isDark ? "#0e1118" : "#f6f0e6";
   const schTbStroke = isDark ? "rgba(148,163,184,0.35)" : "rgba(120,92,62,0.32)";
+  const schHlColor = isDark ? "#fef08a" : "#c2410c";
+  const schSelFill = isDark ? "rgba(99,102,241,0.14)" : "rgba(180,83,9,0.10)";
+  const schGndColor = isDark ? "#94a3b8" : "#6b5a49";
+  const schPwrColor = isDark ? "#f87171" : "#b91c1c";
 
   let content = `
     <defs>
@@ -1707,7 +1711,7 @@ function renderSchematicSvg(ir, svgEl) {
     if (pts.length < 2) continue;
     const isHl = hl && hl === n.name;
     const dim = hl && !isHl;
-    const color = isHl ? "#fef08a" : wirePalette[wireIdx % wirePalette.length];
+    const color = isHl ? schHlColor : wirePalette[wireIdx % wirePalette.length];
     wireIdx++;
 
     for (let k = 0; k < pts.length - 1; k++) {
@@ -1733,7 +1737,7 @@ function renderSchematicSvg(ir, svgEl) {
     const isHl = hl && hl === netName;
     const dim = hl && !isHl;
     const sx = side === "left" ? x - 10 : x + 10;
-    const color = isHl ? "#fef08a" : isGnd ? "#94a3b8" : "#f87171";
+    const color = isHl ? schHlColor : isGnd ? schGndColor : schPwrColor;
     let g = `<g opacity="${dim ? 0.2 : 1}" data-net="${escapeHtml(netName)}" class="clickable-net" style="cursor:pointer;">`;
     g += `<line x1="${x}" y1="${y}" x2="${sx}" y2="${y}" stroke="${color}" stroke-width="1.6" />`;
     if (isGnd) {
@@ -1753,7 +1757,7 @@ function renderSchematicSvg(ir, svgEl) {
   for (const item of placed) {
     const { c, kind, x, y, w, h } = item;
     const isSel = sel && sel === c.ref;
-    const strokeMain = isSel ? "#818cf8" : "#38bdf8";
+    const strokeMain = isSel ? schBlockSelStroke : schBlockStroke;
 
     content += `<g data-comp="${escapeHtml(c.ref)}" class="hover-comp" style="cursor:pointer;">`;
 
@@ -1767,20 +1771,20 @@ function renderSchematicSvg(ir, svgEl) {
 
       // Selection box
       if (isSel) {
-        content += `<rect x="${cx - 56}" y="${cy - 30}" width="112" height="60" rx="8" fill="rgba(99,102,241,0.14)" stroke="#818cf8" stroke-width="1.6" stroke-dasharray="4 3" />`;
+        content += `<rect x="${cx - 56}" y="${cy - 30}" width="112" height="60" rx="8" fill="${schSelFill}" stroke="${schBlockSelStroke}" stroke-width="1.6" stroke-dasharray="4 3" />`;
       }
 
       // Leads
-      content += `<line x1="${cx - 52}" y1="${cy}" x2="${cx - 22}" y2="${cy}" stroke="#cbd5e1" stroke-width="1.8" />`;
-      content += `<line x1="${cx + 22}" y1="${cy}" x2="${cx + 52}" y2="${cy}" stroke="#cbd5e1" stroke-width="1.8" />`;
+      content += `<line x1="${cx - 52}" y1="${cy}" x2="${cx - 22}" y2="${cy}" stroke="${schPinLine}" stroke-width="1.8" />`;
+      content += `<line x1="${cx + 22}" y1="${cy}" x2="${cx + 52}" y2="${cy}" stroke="${schPinLine}" stroke-width="1.8" />`;
 
       if (kind === "resistor") {
         // True IEEE zig-zag resistor symbol
         content += `<polyline points="${cx - 22},${cy} ${cx - 17},${cy - 8} ${cx - 10},${cy + 8} ${cx - 3},${cy - 8} ${cx + 4},${cy + 8} ${cx + 11},${cy - 8} ${cx + 17},${cy + 8} ${cx + 22},${cy}" fill="none" stroke="${strokeMain}" stroke-width="2.2" stroke-linejoin="round" />`;
       } else if (kind === "capacitor") {
         // True parallel-plate capacitor symbol
-        content += `<line x1="${cx - 22}" y1="${cy}" x2="${cx - 5}" y2="${cy}" stroke="#cbd5e1" stroke-width="1.8" />`;
-        content += `<line x1="${cx + 5}" y1="${cy}" x2="${cx + 22}" y2="${cy}" stroke="#cbd5e1" stroke-width="1.8" />`;
+        content += `<line x1="${cx - 22}" y1="${cy}" x2="${cx - 5}" y2="${cy}" stroke="${schPinLine}" stroke-width="1.8" />`;
+        content += `<line x1="${cx + 5}" y1="${cy}" x2="${cx + 22}" y2="${cy}" stroke="${schPinLine}" stroke-width="1.8" />`;
         content += `<line x1="${cx - 5}" y1="${cy - 14}" x2="${cx - 5}" y2="${cy + 14}" stroke="${strokeMain}" stroke-width="2.8" />`;
         content += `<line x1="${cx + 5}" y1="${cy - 14}" x2="${cx + 5}" y2="${cy + 14}" stroke="${strokeMain}" stroke-width="2.8" />`;
       } else if (kind === "led") {
@@ -1804,17 +1808,17 @@ function renderSchematicSvg(ir, svgEl) {
         }
       } else if (kind === "switch") {
         // Tactile push-button switch symbol
-        content += `<circle cx="${cx - 16}" cy="${cy}" r="3.2" fill="#0a0e17" stroke="${strokeMain}" stroke-width="2" />`;
-        content += `<circle cx="${cx + 16}" cy="${cy}" r="3.2" fill="#0a0e17" stroke="${strokeMain}" stroke-width="2" />`;
+        content += `<circle cx="${cx - 16}" cy="${cy}" r="3.2" fill="${schBg}" stroke="${strokeMain}" stroke-width="2" />`;
+        content += `<circle cx="${cx + 16}" cy="${cy}" r="3.2" fill="${schBg}" stroke="${strokeMain}" stroke-width="2" />`;
         content += `<line x1="${cx - 13}" y1="${cy - 10}" x2="${cx + 13}" y2="${cy - 10}" stroke="${strokeMain}" stroke-width="2.2" />`;
         content += `<line x1="${cx}" y1="${cy - 10}" x2="${cx}" y2="${cy - 19}" stroke="${strokeMain}" stroke-width="2" />`;
       }
 
       // Pin numbers & Ref / Value text
-      content += `<text x="${cx - 38}" y="${cy - 5}" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="JetBrains Mono, monospace">${escapeHtml(p1.number)}</text>`;
-      content += `<text x="${cx + 38}" y="${cy - 5}" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="JetBrains Mono, monospace">${escapeHtml(p2.number)}</text>`;
-      content += `<text x="${cx}" y="${cy - 20}" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">${escapeHtml(c.ref)}</text>`;
-      content += `<text x="${cx}" y="${cy + 27}" text-anchor="middle" fill="#7dd3fc" font-size="10.5" font-weight="600" font-family="Inter, sans-serif">${escapeHtml((c.value || c.name).slice(0, 18))}</text>`;
+      content += `<text x="${cx - 38}" y="${cy - 5}" text-anchor="middle" fill="${schPinNum}" font-size="9.5" font-family="JetBrains Mono, monospace">${escapeHtml(p1.number)}</text>`;
+      content += `<text x="${cx + 38}" y="${cy - 5}" text-anchor="middle" fill="${schPinNum}" font-size="9.5" font-family="JetBrains Mono, monospace">${escapeHtml(p2.number)}</text>`;
+      content += `<text x="${cx}" y="${cy - 20}" text-anchor="middle" fill="${schRefColor}" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace">${escapeHtml(c.ref)}</text>`;
+      content += `<text x="${cx}" y="${cy + 27}" text-anchor="middle" fill="${schValColor}" font-size="10.5" font-weight="600" font-family="Inter, sans-serif">${escapeHtml((c.value || c.name).slice(0, 18))}</text>`;
 
       if (a1) content += renderPowerFlag(a1.x, a1.y, "left", a1.net);
       if (a2) content += renderPowerFlag(a2.x, a2.y, "right", a2.net);
