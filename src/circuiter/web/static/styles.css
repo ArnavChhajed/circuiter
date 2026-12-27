@@ -947,8 +947,9 @@ body {
 .tooltip {
   position: absolute;
   pointer-events: none;
-  background: rgba(8, 10, 15, 0.96);
-  border: 1px solid rgba(212, 175, 95, 0.55);
+  background: var(--overlay-bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
   padding: 7px 10px;
   font-size: 11.5px;
@@ -1005,7 +1006,7 @@ body {
   margin: 0 0 7px;
   font-size: 11px;
   font-weight: 700;
-  color: #ecd193;
+  color: var(--accent-text);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -1018,7 +1019,7 @@ body {
   margin-top: 8px;
 }
 .cost-stat {
-  background: rgba(8, 10, 15, 0.5);
+  background: var(--surface-1);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
@@ -1074,7 +1075,7 @@ body {
   font-size: 10px;
   font-weight: 700;
   background: var(--emerald-soft);
-  color: #6ee7b7;
+  color: var(--emerald-text);
   border: 1px solid rgba(16, 185, 129, 0.35);
 }
 .badge-ext {
@@ -1124,7 +1125,7 @@ body {
   overflow-x: auto;
   white-space: pre-wrap;
   margin: 0;
-  color: #cbd5e1;
+  color: var(--code-text);
 }
 
 .job-progress {
@@ -1189,7 +1190,7 @@ body {
 .apikey-banner {
   background: var(--emerald-soft);
   border: 1px solid rgba(16, 185, 129, 0.4);
-  color: #a7f3d0;
+  color: var(--emerald-text);
   border-radius: 8px;
   padding: 9px;
   font-size: 11.5px;
