@@ -949,11 +949,9 @@ def create_app(
                 # Never present an unrouted rehydrated PCB as passing the original routed DRC.
                 state["route_stats"] = None
                 state["drc"] = None
-        is_imported = state.get("provider") == "kicad_upload" or any(
-            isinstance(h, dict) and h.get("mode") == "upload" for h in (state.get("history") or [])
-        )
-        # Never export rectangular-fallback Gerbers for recovered imported boards that may have custom cutouts.
-        _refresh_fab(ir, pcb_path, bdir, allow_export=(routed_cleanly and not is_imported))
+        is_imported_pcb = state.get("provider") == "kicad_upload" and bool(state.get("has_uploaded_pcb", True))
+        # Never export rectangular-fallback Gerbers for recovered boards that originally had an uploaded .kicad_pcb.
+        _refresh_fab(ir, pcb_path, bdir, allow_export=(routed_cleanly and not is_imported_pcb))
 
     def _load_state(board_id: str, user_id: Optional[str] = None) -> dict[str, Any]:
         uid = _active_user_id(user_id)
@@ -982,19 +980,28 @@ def create_app(
             if local_fresh:
                 return local_state  # type: ignore[return-value]
             # DB is authoritative when local files are missing or stale (e.g. replica edit or restart).
-            # Only rebuild KiCad files when the PCB is missing or the live revision/IR/routing changed
-            # (staging a pending_edit only updates metadata and must not overwrite imported copper).
-            files_stale = (
+            # Only rebuild KiCad files when the PCB is missing or the live revision/IR changed;
+            # if only route_stats changed on an imported PCB that exists locally, re-route in place
+            # so the uploaded board outline/cutouts are preserved.
+            ir_or_ver_stale = (
                 not pcb_exists
                 or local_state is None
                 or local_state.get("version") != db_state.get("version")
                 or local_state.get("ir") != db_state.get("ir")
-                or local_state.get("route_stats") != db_state.get("route_stats")
+            )
+            route_stale = local_state is not None and local_state.get("route_stats") != db_state.get("route_stats")
+            is_imported_pcb = db_state.get("provider") == "kicad_upload" and bool(
+                db_state.get("has_uploaded_pcb", True)
             )
             try:
                 bdir.mkdir(parents=True, exist_ok=True)
-                if files_stale:
+                if ir_or_ver_stale or (route_stale and not is_imported_pcb):
                     _rehydrate_kicad_files(bdir, db_state)
+                elif route_stale and pcb_exists and isinstance(ir_data, dict) and proj_name:
+                    ir_obj = CircuitIR.model_validate(ir_data)
+                    pcb_path = bdir / f"{proj_name}.kicad_pcb"
+                    rr = autoroute_pcb(pcb_path)
+                    _refresh_fab(ir_obj, pcb_path, bdir, allow_export=(len(rr.unrouted_nets) == 0))
                 sp.write_text(json.dumps(db_state, indent=2) + "\n", encoding="utf-8")
             except Exception:
                 pass
@@ -2293,6 +2300,7 @@ def create_app(
             "updated_at": now,
             "version": 1,
             "provider": "kicad_upload",
+            "has_uploaded_pcb": bool(pcb_src is not None and pcb_src.exists()),
             "ir": ir.model_dump(),
             "erc": _serialize_verif(erc_rep),
             "drc": _serialize_verif(drc_rep),
