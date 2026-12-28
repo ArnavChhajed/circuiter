@@ -311,6 +311,15 @@ class CircuiterMCPServer:
             "bom_csv": fab_info["bom_csv"],
             "cpl_csv": fab_info["cpl_csv"],
             "explanation_md": res.explanation_md,
+            "usage": {
+                "input_tokens": int(res.input_tokens),
+                "output_tokens": int(res.output_tokens),
+                "attempts": len(res.attempts) or 1,
+                "component_count": len(res.ir.components),
+                "layers": res.ir.board.layers,
+                "provider": res.provider,
+                "model": res.model,
+            },
         }
 
     def _tool_edit_board(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -380,6 +389,15 @@ class CircuiterMCPServer:
             "diff_markdown": res.diff.to_markdown() if res.diff else "",
             "datasheet_passed": res.datasheet_report.passed if res.datasheet_report else True,
             "route_stats": route_stats,
+            "usage": {
+                "input_tokens": int(res.input_tokens),
+                "output_tokens": int(res.output_tokens),
+                "attempts": len(res.attempts) or 1,
+                "component_count": len(res.ir.components),
+                "layers": res.ir.board.layers,
+                "provider": res.provider,
+                "model": res.model,
+            },
         }
 
     def _tool_route_board(self, args: dict[str, Any]) -> dict[str, Any]:

@@ -1,0 +1,842 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pricing &amp; Credits — Circuiter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet" />
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem("circuiter_theme");
+        document.documentElement.dataset.theme = (t === "dark") ? "dark" : "light";
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
+  <style>
+    /* Default: Warm White & Espresso-Brown Human Design */
+    :root {
+      color-scheme: light;
+      --bg: #faf7f2;
+      --surface-1: #ffffff;
+      --surface-2: #f4eee4;
+      --surface-3: #e8dfd2;
+      --border: rgba(66, 46, 28, 0.11);
+      --border-strong: rgba(66, 46, 28, 0.2);
+      --border-gold: rgba(154, 101, 48, 0.38);
+      --text: #241b13;
+      --text-2: #5d4d3e;
+      --text-3: #8a7968;
+      --gold: #9a6530;
+      --gold-bright: #7c4f23;
+      --gold-soft: rgba(154, 101, 48, 0.1);
+      --green: #1f7a53;
+      --red: #b22a3e;
+      --amber: #94520c;
+      --nav-bg: rgba(250, 247, 242, 0.86);
+      --atmo-glow: rgba(176, 126, 74, 0.13);
+      --atmo-grid: rgba(94, 72, 50, 0.035);
+      --brand-bg: linear-gradient(145deg, #3b2a1d 0%, #241a12 100%);
+      --brand-fg: #f3dec0;
+      --btn-gold-bg: linear-gradient(135deg, #3c2b1e 0%, #281c13 100%);
+      --btn-gold-text: #faf5ed;
+      --btn-gold-border: #2c1f15;
+      --headline-grad: linear-gradient(135deg, #9a6530, #7c4f23 55%, #5b3716);
+      --meter-grad: linear-gradient(90deg, #9a6530, #c49257);
+      --banner-ok-fg: #166544;
+      --banner-warn-fg: #94520c;
+      --banner-err-fg: #b22a3e;
+      --font-display: "Newsreader", Georgia, "Times New Roman", serif;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, monospace;
+    }
+
+    /* Alternate Theme: Obsidian Black & Subtle ENIG Gold */
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #070709;
+      --surface-1: #0e0e12;
+      --surface-2: #15151b;
+      --surface-3: #1d1d26;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --border-gold: rgba(212, 175, 95, 0.34);
+      --text: #f5f4f0;
+      --text-2: #a3a099;
+      --text-3: #6c6a64;
+      --gold: #d4af5f;
+      --gold-bright: #ecd193;
+      --gold-soft: rgba(212, 175, 95, 0.11);
+      --green: #34d399;
+      --red: #f87171;
+      --amber: #fbbf24;
+      --nav-bg: rgba(7, 7, 9, 0.82);
+      --atmo-glow: rgba(212, 175, 95, 0.11);
+      --atmo-grid: rgba(255, 255, 255, 0.018);
+      --brand-bg: linear-gradient(135deg, rgba(236, 209, 147, 0.22), rgba(212, 175, 95, 0.06));
+      --brand-fg: #ecd193;
+      --btn-gold-bg: linear-gradient(180deg, #e5c67d, #c69d49);
+      --btn-gold-text: #090806;
+      --btn-gold-border: rgba(236, 209, 147, 0.6);
+      --headline-grad: linear-gradient(135deg, #f6e2b3, #d4af5f 55%, #b88e3d);
+      --meter-grad: linear-gradient(90deg, #b88e3d, #ecd193);
+      --banner-ok-fg: #a7f3d0;
+      --banner-warn-fg: #fde68a;
+      --banner-err-fg: #fecaca;
+      --font-display: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 65% 42% at 50% -10%, var(--atmo-glow), transparent 70%),
+        linear-gradient(to right, var(--atmo-grid) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--atmo-grid) 1px, transparent 1px);
+      background-size: auto, 64px 64px, 64px 64px;
+      z-index: 0;
+    }
+    a { color: inherit; text-decoration: none; }
+    .container { position: relative; z-index: 1; max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--nav-bg);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -0.02em; font-size: 16px; }
+    .brand-mark {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: var(--brand-bg);
+      border: 1px solid var(--border-gold);
+      display: inline-flex; align-items: center; justify-content: center;
+      color: var(--brand-fg); font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+    }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 13.5px; color: var(--text-2); }
+    .nav-links a:hover, .nav-links a.active { color: var(--gold-bright); }
+    .nav-actions { display: flex; align-items: center; gap: 8px; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      padding: 9px 15px; border-radius: 9px; font-size: 13px; font-weight: 600;
+      border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text);
+      cursor: pointer; transition: all 0.16s ease; font-family: inherit;
+    }
+    .btn:hover { border-color: var(--border-gold); color: var(--gold-bright); }
+    .btn-gold {
+      background: var(--btn-gold-bg);
+      color: var(--btn-gold-text); border-color: var(--btn-gold-border);
+    }
+    .btn-gold:hover { filter: brightness(1.06); color: var(--btn-gold-text); }
+    .btn-ghost { background: transparent; border-color: var(--border); color: var(--text-2); }
+    .btn-ghost:hover { color: var(--text); border-color: var(--border-strong); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* Hero */
+    .hero { padding: 56px 0 32px; text-align: center; }
+    .kicker {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
+      color: var(--gold-bright); background: var(--gold-soft); border: 1px solid var(--border-gold);
+      padding: 5px 12px; border-radius: 999px; margin-bottom: 16px;
+    }
+    h1 {
+      font-family: var(--font-display);
+      margin: 0 auto 14px; max-width: 740px;
+      font-size: clamp(34px, 4.7vw, 52px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.08;
+    }
+    .gold-text {
+      background: var(--headline-grad);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .hero p { margin: 0 auto; max-width: 620px; font-size: 15.5px; color: var(--text-2); line-height: 1.6; }
+
+    /* Banner */
+    .banner {
+      margin: 18px auto 0; max-width: 720px; padding: 12px 16px; border-radius: 11px;
+      font-size: 13.5px; display: none; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .banner.show { display: flex; }
+    .banner.success { background: rgba(31, 122, 83, 0.1); border: 1px solid rgba(31, 122, 83, 0.35); color: var(--banner-ok-fg); }
+    .banner.warn { background: rgba(180, 105, 22, 0.1); border: 1px solid rgba(180, 105, 22, 0.35); color: var(--banner-warn-fg); }
+    .banner.error { background: rgba(196, 59, 78, 0.1); border: 1px solid rgba(196, 59, 78, 0.35); color: var(--banner-err-fg); }
+
+    /* Cards & Grids */
+    .grid-2 { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 18px; margin-top: 28px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    @media (max-width: 900px) {
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface-1); border: 1px solid var(--border);
+      border-radius: 16px; padding: 24px;
+    }
+    .card-gold {
+      border-color: var(--border-gold);
+      background: linear-gradient(180deg, rgba(212, 175, 95, 0.06), var(--surface-1) 42%);
+    }
+    .card-title { margin: 0 0 6px; font-size: 17px; font-weight: 600; letter-spacing: -0.015em; }
+    .card-sub { margin: 0 0 18px; font-size: 13px; color: var(--text-2); line-height: 1.5; }
+
+    /* Wallet & Trial Meters */
+    .meter-row { margin-bottom: 14px; }
+    .meter-head { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 6px; }
+    .meter-head .lbl { color: var(--text-2); }
+    .meter-head .val { font-family: var(--font-mono); color: var(--gold-bright); font-weight: 600; }
+    .meter-bar { height: 7px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+    .meter-fill { height: 100%; background: var(--meter-grad); border-radius: 999px; transition: width 0.25s ease; }
+    .stat-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+    .stat-box {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px;
+    }
+    .stat-box .k { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; font-family: var(--font-mono); }
+    .stat-box .v { font-size: 22px; font-weight: 700; font-family: var(--font-mono); margin-top: 4px; color: var(--text); }
+    .stat-box .v.gold { color: var(--gold-bright); }
+
+    /* Pack cards */
+    .pack {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 15px; cursor: pointer; transition: all 0.16s ease; position: relative;
+    }
+    .pack:hover { border-color: var(--border-strong); }
+    .pack.selected { border-color: var(--gold); background: rgba(212, 175, 95, 0.09); }
+    .pack-badge {
+      position: absolute; top: 10px; right: 10px; font-family: var(--font-mono); font-size: 10px;
+      padding: 2px 7px; border-radius: 999px; background: var(--gold-soft); color: var(--gold-bright);
+      border: 1px solid var(--border-gold);
+    }
+    .pack-price { font-size: 24px; font-weight: 700; font-family: var(--font-mono); color: var(--gold-bright); }
+    .pack-name { font-size: 13.5px; font-weight: 600; margin-top: 4px; }
+    .pack-desc { font-size: 12px; color: var(--text-2); margin-top: 4px; line-height: 1.4; }
+
+    /* Tabs */
+    .pay-tabs { display: flex; gap: 8px; margin: 18px 0 14px; }
+    .pay-tab {
+      flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text-2); font-size: 13px; font-weight: 600;
+      cursor: pointer; font-family: inherit; transition: all 0.15s ease;
+    }
+    .pay-tab.active {
+      border-color: var(--gold); color: var(--gold-bright); background: rgba(212, 175, 95, 0.1);
+    }
+    .pay-pane { display: none; }
+    .pay-pane.active { display: block; }
+
+    /* Form inputs */
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 5px; }
+    .field input {
+      width: 100%; padding: 10px 12px; border-radius: 9px;
+      border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+      font-family: inherit; font-size: 13.5px; outline: none;
+    }
+    .field input:focus { border-color: var(--gold); }
+
+    /* Zelle box */
+    .zelle-box {
+      background: var(--surface-2); border: 1px dashed var(--border-gold); border-radius: 12px;
+      padding: 16px; margin-top: 12px;
+    }
+    .ref-code {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: var(--bg); border: 1px solid var(--border-gold); border-radius: 9px;
+      padding: 10px 14px; margin: 10px 0;
+    }
+    .ref-code code { font-family: var(--font-mono); font-size: 17px; font-weight: 700; color: var(--gold-bright); letter-spacing: 0.08em; }
+    .kv-row { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+    .kv-row:last-child { border-bottom: none; }
+    .kv-row .k { color: var(--text-2); }
+    .kv-row .v { font-family: var(--font-mono); color: var(--text); font-weight: 500; }
+
+    /* Complexity cards */
+    .tier-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+    }
+    .tier-name { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--gold-bright); }
+    .tier-cost { font-size: 20px; font-weight: 700; font-family: var(--font-mono); margin: 6px 0 4px; }
+    .tier-tokens { font-size: 12px; color: var(--text-3); font-family: var(--font-mono); margin-bottom: 8px; }
+    .tier-desc { font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
+
+    /* Tables */
+    section { margin-top: 30px; }
+    .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .section-head h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.02em; }
+    .section-head span { font-size: 12.5px; color: var(--text-2); }
+    .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); background: var(--surface-2); }
+    tr:last-child td { border-bottom: none; }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-family: var(--font-mono);
+      border: 1px solid var(--border-strong); color: var(--text-2);
+    }
+    .pill.approved, .pill.trial { border-color: rgba(52, 211, 153, 0.35); color: var(--green); background: rgba(52, 211, 153, 0.08); }
+    .pill.submitted, .pill.pending { border-color: rgba(251, 191, 36, 0.35); color: var(--amber); background: rgba(251, 191, 36, 0.08); }
+    .pill.rejected { border-color: rgba(248, 113, 113, 0.35); color: var(--red); background: rgba(248, 113, 113, 0.08); }
+    .mono { font-family: var(--font-mono); }
+    .muted { color: var(--text-2); }
+    .footer { padding: 48px 0 36px; text-align: center; font-size: 12.5px; color: var(--text-3); }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <nav class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark">Cu</span>
+        <span>Circuiter</span>
+      </a>
+      <div class="nav-links">
+        <a href="/">Overview</a>
+        <a href="/studio">Studio</a>
+        <a href="/pricing" class="active">Pricing &amp; Credits</a>
+      </div>
+      <div class="nav-actions">
+        <button type="button" class="btn btn-ghost" id="btn-theme-toggle" title="Switch between Warm Light and Obsidian &amp; Gold Dark themes">Dark</button>
+        <div class="nav-actions" id="nav-auth">
+          <a class="btn btn-ghost" href="/studio?auth=login">Log In</a>
+          <a class="btn btn-gold" href="/studio?auth=register">Sign Up Free</a>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <header class="hero">
+      <div class="kicker">6 Free Builds &middot; 10 Free Advisor Prompts</div>
+      <h1>Start free. Pay only for the <span class="gold-text">tokens your circuits use.</span></h1>
+      <p>
+        Every account includes <strong>6 free full PCB builds</strong> and <strong>10 free Hardware Advisor prompts</strong>.
+        After your free trial, top up prepaid credits once and pay purely by real token usage &amp; board complexity — zero monthly subscriptions.
+      </p>
+      <div class="banner" id="status-banner"></div>
+    </header>
+
+    <div class="grid-2">
+      <!-- Left: Account Wallet & Free Trial -->
+      <div class="card card-gold">
+        <h2 class="card-title">Your Trial &amp; Credit Wallet</h2>
+        <p class="card-sub" id="wallet-subtitle">Checking your account status...</p>
+
+        <div id="wallet-signed-out" class="hidden">
+          <p style="font-size:13.5px;color:var(--text-2);line-height:1.55;margin:0 0 16px;">
+            Create a free account to claim your <strong>6 circuit builds</strong> and <strong>10 advisor prompts</strong>, track per-task token usage, and top up credits via Stripe or Zelle.
+          </p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <a class="btn btn-gold" href="/studio?auth=register">Sign Up &amp; Claim Free Trial</a>
+            <a class="btn" href="/studio?auth=login">Log In</a>
+          </div>
+        </div>
+
+        <div id="wallet-signed-in">
+          <div class="meter-row">
+            <div class="meter-head">
+              <span class="lbl">Free Circuit Builds Remaining</span>
+              <span class="val" id="m-builds">6 / 6</span>
+            </div>
+            <div class="meter-bar"><div class="meter-fill" id="bar-builds" style="width:100%"></div></div>
+          </div>
+
+          <div class="meter-row">
+            <div class="meter-head">
+              <span class="lbl">Free Advisor Prompts Remaining</span>
+              <span class="val" id="m-advisor">10 / 10</span>
+            </div>
+            <div class="meter-bar"><div class="meter-fill" id="bar-advisor" style="width:100%"></div></div>
+          </div>
+
+          <div class="stat-pair">
+            <div class="stat-box">
+              <div class="k">Credit Balance</div>
+              <div class="v gold" id="s-balance">$0.00</div>
+            </div>
+            <div class="stat-box">
+              <div class="k">Lifetime Tokens</div>
+              <div class="v" id="s-tokens">0</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Add Prepaid Credits (Stripe + Zelle) -->
+      <div class="card">
+        <h2 class="card-title">Add Pay-As-You-Go Credits</h2>
+        <p class="card-sub">Credits never expire and draw down strictly based on actual token usage per task.</p>
+
+        <div class="grid-3" id="pack-grid"></div>
+
+        <div class="field" style="margin-top:12px;">
+          <label for="custom-usd">Or enter a custom amount ($5 – $500 USD)</label>
+          <input id="custom-usd" type="number" min="5" max="500" step="1" value="15" />
+        </div>
+
+        <div class="pay-tabs">
+          <button class="pay-tab active" data-pay="stripe" type="button">Card / Apple Pay (Stripe)</button>
+          <button class="pay-tab" data-pay="zelle" type="button">Zelle Transfer (0% Fee)</button>
+        </div>
+
+        <!-- Stripe pane -->
+        <div class="pay-pane active" id="pane-stripe">
+          <p class="muted" style="font-size:12.5px;margin:0 0 12px;line-height:1.5;" id="stripe-note">
+            Instant automatic checkout via Stripe (cards, Apple Pay, Google Pay). Credits are added automatically as soon as payment completes.
+          </p>
+          <button class="btn btn-gold" id="btn-stripe-pay" type="button" style="width:100%;">
+            Continue to Stripe Checkout
+          </button>
+        </div>
+
+        <!-- Zelle pane -->
+        <div class="pay-pane" id="pane-zelle">
+          <p class="muted" style="font-size:12.5px;margin:0 0 12px;line-height:1.5;">
+            Zero processing fees via US bank Zelle transfer. Generate a unique memo code, send from your bank app, and submit your sender name for verification.
+          </p>
+          <button class="btn btn-gold" id="btn-zelle-create" type="button" style="width:100%;">
+            Generate Zelle Reference Code
+          </button>
+
+          <div class="zelle-box hidden" id="zelle-active-box">
+            <div style="font-size:12px;color:var(--gold-bright);font-family:var(--font-mono);text-transform:uppercase;letter-spacing:0.06em;">
+              Step 1 &mdash; Send via Zelle with this Memo Code
+            </div>
+            <div class="ref-code">
+              <code id="zelle-ref-code">CIRC-XXXXXX</code>
+              <button class="btn btn-ghost" id="btn-copy-ref" type="button" style="padding:6px 10px;font-size:12px;">Copy</button>
+            </div>
+            <div class="kv-row"><span class="k">Send To</span><span class="v" id="zelle-recipient">Configure CIRCUITER_ZELLE_RECIPIENT</span></div>
+            <div class="kv-row"><span class="k">Recipient Name</span><span class="v" id="zelle-name">Circuiter</span></div>
+            <div class="kv-row"><span class="k">Exact Amount</span><span class="v" id="zelle-amount">$15.00</span></div>
+
+            <div style="font-size:12px;color:var(--gold-bright);font-family:var(--font-mono);text-transform:uppercase;letter-spacing:0.06em;margin:14px 0 8px;">
+              Step 2 &mdash; Confirm Your Transfer
+            </div>
+            <div class="field">
+              <label for="zelle-sender">Sender Name on Your Bank Account</label>
+              <input id="zelle-sender" type="text" placeholder="e.g. Alex Rivera" />
+            </div>
+            <div class="field">
+              <label for="zelle-note">Bank Confirmation # or Note (optional)</label>
+              <input id="zelle-note" type="text" placeholder="e.g. Zelle confirmation #12345" />
+            </div>
+            <button class="btn btn-gold" id="btn-zelle-submit" type="button" style="width:100%;">
+              I Sent the Zelle Payment
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Token-Based Complexity Pricing -->
+    <section>
+      <div class="section-head">
+        <h2>Token-Based Complexity Pricing</h2>
+        <span class="mono">$3.00 / 1M input tokens &middot; $15.00 / 1M output tokens</span>
+      </div>
+      <div class="grid-4">
+        <div class="tier-card">
+          <div class="tier-name">Simple &middot; 1.0x</div>
+          <div class="tier-cost">$0.02 &ndash; $0.12</div>
+          <div class="tier-tokens">&lt; 12,000 tokens</div>
+          <div class="tier-desc">Advisor Q&amp;A, LED / LDO / breakout boards, or small single-component edits.</div>
+        </div>
+        <div class="tier-card">
+          <div class="tier-name">Standard &middot; 1.15x</div>
+          <div class="tier-cost">$0.12 &ndash; $0.35</div>
+          <div class="tier-tokens">12k &ndash; 35k tokens</div>
+          <div class="tier-desc">USB-C ESP32 / RP2040 / STM32 boards with sensors, buttons &amp; 2-layer routing.</div>
+        </div>
+        <div class="tier-card">
+          <div class="tier-name">Complex &middot; 1.30x</div>
+          <div class="tier-cost">$0.35 &ndash; $0.85</div>
+          <div class="tier-tokens">35k &ndash; 80k tokens</div>
+          <div class="tier-desc">Multi-IC boards, CAN/RS-485, motor/MOSFET drivers, 4-layer stackups, or multi-pass DRC fixes.</div>
+        </div>
+        <div class="tier-card">
+          <div class="tier-name">Enterprise &middot; 1.45x</div>
+          <div class="tier-cost">$0.85+</div>
+          <div class="tier-tokens">80k+ tokens</div>
+          <div class="tier-desc">Dense high-component-count PCBs with deep datasheet RAG &amp; iterative auto-fix loops.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Payment History -->
+    <section id="sec-payments" class="hidden">
+      <div class="section-head">
+        <h2>Your Payment Requests</h2>
+        <span>Track Stripe checkouts and Zelle verification status</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Reference</th>
+              <th>Method</th>
+              <th>Amount</th>
+              <th>Status</th>
+              <th>Sender / Note</th>
+              <th>Date</th>
+            </tr>
+          </thead>
+          <tbody id="tbl-payments"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Token Usage Ledger -->
+    <section id="sec-usage" class="hidden">
+      <div class="section-head">
+        <h2>Recent Token Usage Ledger</h2>
+        <span>Every build and advisor prompt metered transparently</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Task</th>
+              <th>Prompt</th>
+              <th>Tokens (In / Out)</th>
+              <th>Complexity</th>
+              <th>Charged</th>
+              <th>When</th>
+            </tr>
+          </thead>
+          <tbody id="tbl-usage"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="footer">
+      Circuiter &mdash; AI-Native PCB Design &amp; KiCad 8 Verification &middot; Low-Voltage DC (&le; 24V)
+    </footer>
+  </main>
+
+  <script>
+    const state = {
+      user: null,
+      billing: null,
+      pricing: null,
+      selectedCents: 1500,
+      selectedPackName: "Builder Pack",
+      activeZellePaymentId: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function fmtUsd(cents) {
+      return "$" + (Number(cents || 0) / 100).toFixed(2);
+    }
+
+    function showBanner(msg, kind = "success") {
+      const el = $("status-banner");
+      el.textContent = msg;
+      el.className = "banner show " + kind;
+    }
+
+    function renderPacks() {
+      const packs = (state.pricing && state.pricing.packs) || [];
+      $("pack-grid").innerHTML = packs.map((p) => `
+        <div class="pack ${state.selectedCents === p.amount_cents ? "selected" : ""}" data-cents="${p.amount_cents}" data-name="${esc(p.name)}">
+          ${p.popular ? '<span class="pack-badge">POPULAR</span>' : ""}
+          <div class="pack-price">${fmtUsd(p.amount_cents)}</div>
+          <div class="pack-name">${esc(p.name)}</div>
+          <div class="pack-desc">${esc(p.tagline)}</div>
+        </div>
+      `).join("");
+      document.querySelectorAll(".pack").forEach((el) => {
+        el.addEventListener("click", () => {
+          state.selectedCents = Number(el.dataset.cents);
+          state.selectedPackName = el.dataset.name || "Circuiter Credits";
+          $("custom-usd").value = (state.selectedCents / 100).toFixed(0);
+          renderPacks();
+        });
+      });
+    }
+
+    function renderWallet() {
+      const b = state.billing;
+      const authed = Boolean(state.user && state.user.authenticated);
+      if (authed) {
+        $("nav-auth").innerHTML = `
+          <span class="mono" style="font-size:12px;color:var(--gold-bright);">${esc(state.user.display_name || state.user.email)}</span>
+          <a class="btn btn-gold" href="/studio">Open Studio</a>
+        `;
+        $("wallet-subtitle").textContent = `Signed in as ${state.user.email}`;
+        $("wallet-signed-out").classList.add("hidden");
+        $("wallet-signed-in").classList.remove("hidden");
+      } else {
+        $("wallet-subtitle").textContent = "Sign in to track your free trial and credit balance.";
+        $("wallet-signed-out").classList.remove("hidden");
+        $("wallet-signed-in").classList.add("hidden");
+      }
+      if (!b) return;
+      $("m-builds").textContent = `${b.trial_builds_remaining} / ${b.trial_builds_limit}`;
+      $("bar-builds").style.width = `${Math.round((b.trial_builds_remaining / Math.max(1, b.trial_builds_limit)) * 100)}%`;
+      $("m-advisor").textContent = `${b.trial_advisor_remaining} / ${b.trial_advisor_limit}`;
+      $("bar-advisor").style.width = `${Math.round((b.trial_advisor_remaining / Math.max(1, b.trial_advisor_limit)) * 100)}%`;
+      $("s-balance").textContent = fmtUsd(b.credit_balance_cents);
+      $("s-tokens").textContent = Number(b.total_tokens_used || 0).toLocaleString();
+    }
+
+    function openZelleForm(payment) {
+      if (!payment) return;
+      state.activeZellePaymentId = payment.id;
+      $("zelle-ref-code").textContent = payment.reference_code;
+      const z = (state.pricing && state.pricing.zelle) || {};
+      $("zelle-recipient").textContent = z.recipient || "(Owner: set CIRCUITER_ZELLE_RECIPIENT)";
+      $("zelle-name").textContent = z.recipient_name || "Circuiter";
+      $("zelle-amount").textContent = fmtUsd(payment.amount_cents);
+      $("zelle-active-box").classList.remove("hidden");
+      document.querySelectorAll(".pay-tab").forEach((b) => b.classList.toggle("active", b.dataset.pay === "zelle"));
+      document.querySelectorAll(".pay-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-zelle"));
+    }
+
+    function readValidatedTopupCents() {
+      const raw = $("custom-usd").value.trim();
+      if (!raw) return 0;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return 0;
+      const cents = Math.round(num * 100);
+      if (cents < 500 || cents > 50000) return 0;
+      return cents;
+    }
+
+    function renderTables(payments, usage) {
+      if (payments && payments.length) {
+        $("sec-payments").classList.remove("hidden");
+        $("tbl-payments").innerHTML = payments.map((p) => `
+          <tr>
+            <td class="mono" style="color:var(--gold-bright);">${esc(p.reference_code)}</td>
+            <td class="mono">${esc(p.method.toUpperCase())}</td>
+            <td class="mono">${fmtUsd(p.amount_cents)}</td>
+            <td><span class="pill ${esc(p.status)}">${esc(p.status)}</span></td>
+            <td>
+              ${esc(p.sender_name || "—")}${p.confirmation_note ? " · " + esc(p.confirmation_note) : ""}
+              ${
+                p.method === "zelle" && p.status === "pending"
+                  ? ` <button class="btn btn-ghost btn-resume-zelle" data-pid="${esc(p.id)}" type="button" style="padding:3px 8px;font-size:11px;margin-left:6px;">Confirm Transfer</button>`
+                  : ""
+              }
+            </td>
+            <td class="muted">${esc((p.created_at || "").slice(0, 16).replace("T", " "))}</td>
+          </tr>
+        `).join("");
+        document.querySelectorAll(".btn-resume-zelle").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const p = payments.find((x) => x.id === btn.dataset.pid);
+            if (p) {
+              openZelleForm(p);
+              $("zelle-active-box").scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }
+          });
+        });
+        if (!state.activeZellePaymentId) {
+          const pendingZelle = payments.find((p) => p.method === "zelle" && p.status === "pending");
+          if (pendingZelle) openZelleForm(pendingZelle);
+        }
+      }
+      if (usage && usage.length) {
+        $("sec-usage").classList.remove("hidden");
+        $("tbl-usage").innerHTML = usage.map((u) => `
+          <tr>
+            <td class="mono">${esc(u.kind)}</td>
+            <td>${esc((u.prompt_preview || "").slice(0, 64))}</td>
+            <td class="mono">${Number(u.input_tokens).toLocaleString()} / ${Number(u.output_tokens).toLocaleString()}</td>
+            <td><span class="pill">${esc(u.complexity_tier)}</span></td>
+            <td class="mono">${u.used_free_trial ? '<span class="pill trial">Free Trial</span>' : fmtUsd(u.cost_cents)}</td>
+            <td class="muted">${esc((u.created_at || "").slice(0, 16).replace("T", " "))}</td>
+          </tr>
+        `).join("");
+      }
+    }
+
+    async function loadAll() {
+      const qs = new URLSearchParams(window.location.search);
+      if (qs.get("checkout") === "success") {
+        showBanner("Payment received! Your credits are added automatically once Stripe confirms the webhook.", "success");
+      } else if (qs.get("checkout") === "cancelled") {
+        showBanner("Stripe checkout was cancelled. No charge was made.", "warn");
+      }
+
+      const [meRes, billRes] = await Promise.all([
+        fetch("/api/auth/me"),
+        fetch("/api/billing/status"),
+      ]);
+      const meData = await meRes.json();
+      const billData = await billRes.json();
+      state.user = meData.user;
+      state.billing = billData.billing;
+      state.pricing = billData.pricing;
+
+      renderPacks();
+      renderWallet();
+      renderTables(billData.payments || [], billData.usage || []);
+
+      if (state.pricing && state.pricing.stripe && !state.pricing.stripe.configured) {
+        $("stripe-note").textContent = "Stripe Checkout is ready — set STRIPE_SECRET_KEY & STRIPE_WEBHOOK_SECRET on the server to enable instant card checkout, or use Zelle below.";
+      }
+    }
+
+    $("custom-usd").addEventListener("input", () => {
+      const v = readValidatedTopupCents();
+      state.selectedCents = v;
+      state.selectedPackName = v ? `Circuiter Credits (${fmtUsd(v)})` : "";
+      renderPacks();
+    });
+
+    document.querySelectorAll(".pay-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".pay-tab").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".pay-pane").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        $("pane-" + btn.dataset.pay).classList.add("active");
+      });
+    });
+
+    $("btn-stripe-pay").addEventListener("click", async () => {
+      if (!state.user || !state.user.authenticated) {
+        window.location.href = "/studio?auth=login";
+        return;
+      }
+      const cents = readValidatedTopupCents();
+      if (!cents) {
+        showBanner("Enter a valid top-up amount between $5 and $500 USD.", "warn");
+        return;
+      }
+      state.selectedCents = cents;
+      const btn = $("btn-stripe-pay");
+      btn.disabled = true;
+      btn.textContent = "Creating Stripe Checkout...";
+      try {
+        const res = await fetch("/api/billing/stripe/checkout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ amount_cents: cents, pack_name: state.selectedPackName || `Circuiter Credits (${fmtUsd(cents)})` }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Stripe checkout unavailable.");
+        window.location.href = data.checkout_url;
+      } catch (err) {
+        showBanner(err.message, "error");
+        btn.disabled = false;
+        btn.textContent = "Continue to Stripe Checkout";
+      }
+    });
+
+    $("btn-zelle-create").addEventListener("click", async () => {
+      if (!state.user || !state.user.authenticated) {
+        window.location.href = "/studio?auth=login";
+        return;
+      }
+      const cents = readValidatedTopupCents();
+      if (!cents) {
+        showBanner("Enter a valid top-up amount between $5 and $500 USD.", "warn");
+        return;
+      }
+      state.selectedCents = cents;
+      const res = await fetch("/api/billing/zelle/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amount_cents: cents }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showBanner(data.detail || "Could not create Zelle reference code.", "error");
+        return;
+      }
+      if (state.pricing && data.zelle) state.pricing.zelle = data.zelle;
+      openZelleForm(data.payment);
+      showBanner(`Reference code ${data.payment.reference_code} generated. Include it in your Zelle memo.`, "success");
+      loadAll();
+    });
+
+    $("btn-copy-ref").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("zelle-ref-code").textContent);
+        $("btn-copy-ref").textContent = "Copied!";
+        setTimeout(() => { $("btn-copy-ref").textContent = "Copy"; }, 1400);
+      } catch {}
+    });
+
+    $("btn-zelle-submit").addEventListener("click", async () => {
+      if (!state.activeZellePaymentId) return;
+      const sender = $("zelle-sender").value.trim();
+      if (sender.length < 2) {
+        showBanner("Please enter the sender name shown on your bank account.", "warn");
+        return;
+      }
+      const res = await fetch(`/api/billing/zelle/${state.activeZellePaymentId}/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sender_name: sender,
+          confirmation_note: $("zelle-note").value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showBanner(data.detail || "Could not submit Zelle confirmation.", "error");
+        return;
+      }
+      showBanner(`Submitted ${data.payment.reference_code}! Your credits will appear as soon as the transfer is verified.`, "success");
+      $("zelle-active-box").classList.add("hidden");
+      $("zelle-sender").value = "";
+      $("zelle-note").value = "";
+      loadAll();
+    });
+
+    const themeToggle = $("btn-theme-toggle");
+    const syncThemeBtn = () => {
+      const isDark = document.documentElement.dataset.theme === "dark";
+      if (themeToggle) themeToggle.textContent = isDark ? "Light" : "Dark";
+    };
+    syncThemeBtn();
+    themeToggle?.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("circuiter_theme", next); } catch {}
+      syncThemeBtn();
+    });
+
+    loadAll();
+  </script>
+</body>
+</html>
