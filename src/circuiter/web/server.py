@@ -816,8 +816,10 @@ def create_app(
             max_bytes = 26 * 1024 * 1024 if path == "/api/boards/upload-zip" else 2 * 1024 * 1024
             limit_mb = 25 if path == "/api/boards/upload-zip" else 2
 
+            has_content_length = False
             for k, v in scope.get("headers") or ():
                 if k.lower() == b"content-length":
+                    has_content_length = True
                     try:
                         size = int(v.decode("ascii"))
                     except (ValueError, UnicodeDecodeError):
@@ -833,40 +835,44 @@ def create_app(
                         return
                     break
 
-            received = 0
-            too_large = False
+            method = str(scope.get("method") or "GET").upper()
+            if method in ("POST", "PUT", "PATCH") and not has_content_length:
+                # Stream-cap chunked/undeclared bodies before FastAPI buffers them.
+                chunks: list[bytes] = []
+                received = 0
+                while True:
+                    message = await receive()
+                    mtype = message.get("type")
+                    if mtype == "http.disconnect":
+                        return
+                    if mtype == "http.request":
+                        body = message.get("body") or b""
+                        received += len(body)
+                        if received > max_bytes:
+                            resp = JSONResponse(
+                                status_code=413,
+                                content={"detail": f"Request payload too large (limit {limit_mb} MB)."},
+                            )
+                            await resp(scope, receive, send)
+                            return
+                        if body:
+                            chunks.append(body)
+                        if not message.get("more_body", False):
+                            break
+                full_body = b"".join(chunks)
+                sent_body = False
 
-            class _PayloadTooLarge(Exception):
-                pass
+                async def _replay_receive() -> dict[str, Any]:
+                    nonlocal sent_body
+                    if not sent_body:
+                        sent_body = True
+                        return {"type": "http.request", "body": full_body, "more_body": False}
+                    return await receive()
 
-            async def _limited_receive() -> dict[str, Any]:
-                nonlocal received, too_large
-                message = await receive()
-                if message.get("type") == "http.request":
-                    body = message.get("body") or b""
-                    received += len(body)
-                    if received > max_bytes:
-                        too_large = True
-                        raise _PayloadTooLarge()
-                return message
+                await self.app(scope, _replay_receive, send)
+                return
 
-            response_started = False
-
-            async def _tracking_send(message: dict[str, Any]) -> None:
-                nonlocal response_started
-                if message.get("type") == "http.response.start":
-                    response_started = True
-                await send(message)
-
-            try:
-                await self.app(scope, _limited_receive, _tracking_send)
-            except _PayloadTooLarge:
-                if not response_started:
-                    resp = JSONResponse(
-                        status_code=413,
-                        content={"detail": f"Request payload too large (limit {limit_mb} MB)."},
-                    )
-                    await resp(scope, receive, send)
+            await self.app(scope, receive, send)
 
     app.add_middleware(_RequestSizeLimitMiddleware)
 

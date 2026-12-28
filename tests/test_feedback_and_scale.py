@@ -221,3 +221,113 @@ def test_health_readyz_size_guard_and_cloud_board_rehydration(tmp_path: Path, mo
     assert board2.json()["board_id"] == bid
     # KiCad PCB file was automatically rehydrated on disk from PostgreSQL/DB state_json
     assert any(board_dir.glob("*.kicad_pcb"))
+
+
+def test_review_hardening_proxy_chunked_smtp_prompt_export_and_rehydration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify PR #25 review fixes: proxy header trust, chunked size cap, SMTP STARTTLS, prompt export, and routed/stale rehydration."""
+    monkeypatch.setenv("CIRCUITER_ADMIN_EMAILS", "owner@example.com")
+    monkeypatch.delenv("CIRCUITER_TRUST_PROXY", raising=False)
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.setenv("CIRCUITER_CONTACT_EMAIL", "owner@example.com")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.delenv("SMTP_ALLOW_PLAINTEXT", raising=False)
+
+    # 1. SMTP without STARTTLS refuses plaintext by default
+    from circuiter.web import email as email_mod
+
+    class _FakePlainSMTP:
+        def __init__(self, host: str, port: int, timeout: int = 10) -> None:
+            pass
+
+        def __enter__(self) -> "_FakePlainSMTP":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def ehlo(self) -> None:
+            pass
+
+        def has_extn(self, name: str) -> bool:
+            return False
+
+    monkeypatch.setattr(email_mod.smtplib, "SMTP", _FakePlainSMTP)
+    sent, err = email_mod.send_feedback_email(
+        feedback_id="fb_test",
+        name="User",
+        sender_email="u@example.com",
+        category="feedback",
+        message="Hello there!",
+    )
+    assert sent is False
+    assert "STARTTLS" in err
+
+    app = create_app(workspace_dir=tmp_path / "ws", require_auth=True)
+    db = app.state.db
+    client = TestClient(app)
+
+    # 2. Spoofed X-Forwarded-For does NOT bypass feedback rate limit by default
+    for i in range(5):
+        r = client.post(
+            "/api/feedback",
+            json={"message": f"Spoofed header attempt {i}"},
+            headers={"X-Forwarded-For": f"10.0.0.{i + 1}"},
+        )
+        assert r.status_code == 201
+    r_blocked = client.post(
+        "/api/feedback",
+        json={"message": "6th attempt with different spoofed IP"},
+        headers={"X-Forwarded-For": "10.0.0.99"},
+    )
+    assert r_blocked.status_code == 429
+
+    # 3. Streaming/chunked oversized body without Content-Length is rejected with 413
+    def _big_chunks():
+        chunk = b"a" * (512 * 1024)
+        for _ in range(5):
+            yield chunk
+
+    r_chunked = client.post(
+        "/api/feedback",
+        content=_big_chunks(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert r_chunked.status_code == 413
+
+    # 4. Admin prompt export works (prompt + succeeded columns)
+    owner = db.upsert_google_user(google_sub="sub-owner-exp", email="owner@example.com", display_name="Owner")
+    owner_tok, _ = db.create_session(owner["id"])
+    owner_hdr = {"Authorization": f"Bearer {owner_tok}"}
+    des = client.post(
+        "/api/design",
+        json={"prompt": "Simple USB-C 3.3V power LED board", "provider": "demo", "auto_route": True},
+        headers=owner_hdr,
+    )
+    assert des.status_code == 200
+    bid = des.json()["board_id"]
+
+    exp_prompts = client.get("/api/admin/export/prompts?fmt=csv", headers=owner_hdr)
+    assert exp_prompts.status_code == 200
+    assert "prompt" in exp_prompts.text and "succeeded" in exp_prompts.text
+
+    # 5. Rehydrating a routed board restores copper segments, and newer DB version beats stale local state.json
+    board_dir = tmp_path / "ws" / "users" / owner["id"] / bid
+    shutil.rmtree(board_dir)
+    r_rehyd = client.get(f"/api/boards/{bid}", headers=owner_hdr)
+    assert r_rehyd.status_code == 200
+    pcb_files = list(board_dir.glob("*.kicad_pcb"))
+    assert pcb_files
+    assert "(segment" in pcb_files[0].read_text(encoding="utf-8")
+
+    # Simulate another replica updating the DB to version 2 while local state.json stays at version 1
+    db_state = db.get_board(bid, user_id=owner["id"])
+    assert db_state is not None
+    db_state["version"] = 2
+    db_state["updated_at"] = "2099-01-01T00:00:00+00:00"
+    db.upsert_board(bid, owner["id"], db_state)
+    r_fresh = client.get(f"/api/boards/{bid}", headers=owner_hdr)
+    assert r_fresh.status_code == 200
+    assert r_fresh.json()["version"] == 2
