@@ -7,6 +7,16 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem("circuiter_theme");
+        document.documentElement.dataset.theme = (t === "dark") ? "dark" : "light";
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -53,6 +63,13 @@
       </div>
       <a class="btn btn-sm btn-ghost" id="btn-billing" href="/pricing" title="Free trial quota &amp; pay-as-you-go credits">Pricing</a>
       <button class="btn btn-sm btn-ghost" id="btn-memory" title="View &amp; edit your personal hardware memory">Memory <span class="badge-count" id="memory-count">0</span></button>
+      <button class="btn btn-sm btn-ghost" id="btn-settings" title="Chatbot &amp; Builder Settings (Theme, Provider &amp; Defaults)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+        Settings
+      </button>
       <button class="btn btn-sm btn-ghost hidden" id="btn-analytics" title="Owner Analytics &amp; Self-Improvement Dashboard">Analytics</button>
       <button class="btn btn-sm btn-outline" id="btn-login" title="Log in to your Circuiter account">Log In</button>
       <button class="btn btn-sm btn-primary" id="btn-signup" title="Create a free Circuiter account">Sign Up</button>
@@ -72,13 +89,21 @@
             <span class="seg-dot seg-dot-emerald"></span>Build / Edit
           </button>
         </div>
-        <select id="provider-select" class="select-xs" title="LLM Provider">
-          <option value="demo">Demo (Keyless)</option>
-          <option value="auto">Auto (API Key)</option>
-          <option value="anthropic">Claude</option>
-          <option value="openai">OpenAI</option>
-          <option value="gemini">Gemini</option>
-        </select>
+        <div class="panel-header-actions">
+          <select id="provider-select" class="select-xs" title="LLM Provider">
+            <option value="demo">Demo (Keyless)</option>
+            <option value="auto">Auto (API Key)</option>
+            <option value="anthropic">Claude</option>
+            <option value="openai">OpenAI</option>
+            <option value="gemini">Gemini</option>
+          </select>
+          <button class="btn btn-xs btn-ghost" id="btn-chat-settings" title="Chatbot &amp; Builder Settings (Theme &amp; Options)" aria-label="Chatbot and Builder Settings">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="chat-history-bar" id="chat-history-bar">
@@ -384,6 +409,93 @@
       <div class="modal-footer-row">
         <span class="muted" id="memory-status"></span>
         <button class="btn btn-xs btn-ghost" id="btn-clear-memory">Clear All Memory</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chatbot & Builder Settings Modal (Theme & Workspace Preferences) -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <strong>Chatbot &amp; Builder Settings</strong>
+        <button class="btn btn-xs btn-ghost" id="btn-close-settings">&times;</button>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-title">Workspace Theme</div>
+        <div class="theme-choice-grid" role="radiogroup" aria-label="Workspace theme">
+          <button type="button" class="theme-card" id="theme-choice-light" data-theme-choice="light" aria-pressed="true">
+            <div class="theme-swatch theme-swatch-light">
+              <div class="theme-swatch-bar"></div>
+              <div class="theme-swatch-dots">
+                <span style="background:#ffffff;border:1px solid rgba(66,46,28,0.2);"></span>
+                <span style="background:#9a6530;"></span>
+                <span style="background:#241b13;"></span>
+              </div>
+            </div>
+            <div class="theme-card-head">
+              <span class="theme-card-name">Warm Parchment</span>
+              <span class="theme-card-badge">Light &middot; Default</span>
+            </div>
+            <div class="theme-card-desc">Airy cream white &amp; warm espresso-brown human design across chatbot, schematic paper, and site.</div>
+          </button>
+
+          <button type="button" class="theme-card" id="theme-choice-dark" data-theme-choice="dark" aria-pressed="false">
+            <div class="theme-swatch theme-swatch-dark">
+              <div class="theme-swatch-bar"></div>
+              <div class="theme-swatch-dots">
+                <span style="background:#131319;border:1px solid rgba(255,255,255,0.2);"></span>
+                <span style="background:#d4af5f;"></span>
+                <span style="background:#ecd193;"></span>
+              </div>
+            </div>
+            <div class="theme-card-head">
+              <span class="theme-card-name">Obsidian &amp; Gold</span>
+              <span class="theme-card-badge">Dark</span>
+            </div>
+            <div class="theme-card-desc">Matte obsidian-black workspace with subtle ENIG-gold accents and dark blueprint schematic view.</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-title">Chatbot &amp; Builder Defaults</div>
+        <div class="settings-control-list">
+          <div class="settings-row">
+            <div class="settings-row-label">
+              <strong>AI Provider</strong>
+              <span>Model backend used by Hardware Advisor and Circuit Builder.</span>
+            </div>
+            <select id="settings-provider" class="select-xs">
+              <option value="demo">Demo (Keyless)</option>
+              <option value="auto">Auto (API Key)</option>
+              <option value="anthropic">Claude</option>
+              <option value="openai">OpenAI</option>
+              <option value="gemini">Gemini</option>
+            </select>
+          </div>
+          <label class="settings-row" style="cursor:pointer;">
+            <div class="settings-row-label">
+              <strong>Auto-route 2-layer copper traces</strong>
+              <span>Run the built-in autorouter automatically on every new build and edit.</span>
+            </div>
+            <input type="checkbox" id="settings-opt-route" checked />
+          </label>
+          <label class="settings-row" style="cursor:pointer;">
+            <div class="settings-row-label">
+              <strong>Stage hardware diff before applying edits</strong>
+              <span>Review added/changed parts and BOM delta with Accept/Reject before committing.</span>
+            </div>
+            <input type="checkbox" id="settings-opt-stage" />
+          </label>
+          <label class="settings-row" style="cursor:pointer;">
+            <div class="settings-row-label">
+              <strong>Log verified traces (opt-in)</strong>
+              <span>Save 0-ERC / 0-DRC builds to your local trace log for model fine-tuning.</span>
+            </div>
+            <input type="checkbox" id="settings-opt-traces" />
+          </label>
+        </div>
       </div>
     </div>
   </div>

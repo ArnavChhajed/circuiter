@@ -324,3 +324,26 @@ def test_review_fixes_mcp_quota_manual_stripe_block_reconciliation_and_async_web
     st = db.get_user_billing_state(uid)
     assert st["credit_balance_cents"] == 0
     assert st["total_spent_cents"] == 1500
+
+
+def test_warm_light_default_theme_and_settings_theme_switcher(tmp_path: Path) -> None:
+    app = create_app(workspace_dir=tmp_path / "ws", require_auth=False)
+    client = TestClient(app)
+
+    for path in ("/", "/studio", "/pricing"):
+        res = client.get(path)
+        assert res.status_code == 200
+        html = res.text
+        assert 'localStorage.getItem("circuiter_theme")' in html
+        assert '"dark" : "light"' in html
+
+    studio_html = client.get("/studio").text
+    assert 'id="settings-modal"' in studio_html
+    assert 'id="btn-chat-settings"' in studio_html
+    assert 'data-theme-choice="light"' in studio_html
+    assert 'data-theme-choice="dark"' in studio_html
+
+    css = client.get("/static/styles.css").text
+    assert "--bg: #f8f4ee;" in css
+    assert ':root[data-theme="dark"]' in css
+    assert "--bg: #070709;" in css
