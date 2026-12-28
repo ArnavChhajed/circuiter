@@ -427,28 +427,24 @@ class DatabaseStore:
             return getattr(cur, "lastrowid", None)
 
     def _init_schema(self) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                cur = conn.cursor()
-                for stmt in _SCHEMA_SQL:
-                    cur.execute(self._sql(stmt))
-                conn.commit()
-                # Additive migrations for databases created before Google OAuth / admin columns existed
-                if self._is_postgres:
-                    cur.execute(
-                        "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'"
-                    )
-                    existing_cols = {str(r["column_name"]) for r in cur.fetchall()}
-                else:
-                    cur.execute("PRAGMA table_info(users)")
-                    existing_cols = {str(r[1]) for r in cur.fetchall()}
-                for col, ddl in _USER_MIGRATION_COLUMNS:
-                    if col not in existing_cols:
-                        cur.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
-                conn.commit()
-            finally:
-                conn.close()
+        with self._connection() as conn:
+            cur = conn.cursor()
+            for stmt in _SCHEMA_SQL:
+                cur.execute(self._sql(stmt))
+            conn.commit()
+            # Additive migrations for databases created before Google OAuth / admin columns existed
+            if self._is_postgres:
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'"
+                )
+                existing_cols = {str(r["column_name"]) for r in cur.fetchall()}
+            else:
+                cur.execute("PRAGMA table_info(users)")
+                existing_cols = {str(r[1]) for r in cur.fetchall()}
+            for col, ddl in _USER_MIGRATION_COLUMNS:
+                if col not in existing_cols:
+                    cur.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+            conn.commit()
 
     # ── Users & Sessions ────────────────────────────────────────────────────
 
@@ -828,15 +824,11 @@ class DatabaseStore:
         if self._is_postgres:
             upd_sql = upd_sql.replace("?", p)
             ins_sql = ins_sql.replace("?", p)
-        with self._lock:
-            conn = self._connect()
-            try:
-                cur = conn.cursor()
-                cur.execute(ins_sql, (job_id, event_type, json.dumps(event_payload), now))
-                cur.execute(upd_sql, tuple(params))
-                conn.commit()
-            finally:
-                conn.close()
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(ins_sql, (job_id, event_type, json.dumps(event_payload), now))
+            cur.execute(upd_sql, tuple(params))
+            conn.commit()
 
     # ── Async Background Jobs & SSE Events ──────────────────────────────────
 
@@ -1414,9 +1406,8 @@ class DatabaseStore:
         actual_charged_cents = 0
         is_build = kind in {"design", "edit"}
         is_advisor = kind == "advisor"
-        with self._lock:
-            conn = self._connect()
-            try:
+        with self._connection() as conn:
+            if True:
                 cur = conn.cursor()
                 if used_free_trial:
                     if is_build:
@@ -1492,8 +1483,6 @@ class DatabaseStore:
                     ),
                 )
                 conn.commit()
-            finally:
-                conn.close()
         return {
             "kind": kind,
             "input_tokens": max(0, int(input_tokens)),
@@ -1567,9 +1556,8 @@ class DatabaseStore:
         confirmation_note: str = "",
     ) -> Optional[dict[str, Any]]:
         now = _utc_now()
-        with self._lock:
-            conn = self._connect()
-            try:
+        with self._connection() as conn:
+            if True:
                 cur = conn.cursor()
                 cur.execute(
                     self._sql(
@@ -1605,8 +1593,6 @@ class DatabaseStore:
                 rec["confirmation_note"] = confirmation_note.strip()[:240]
                 rec["updated_at"] = now
                 return rec
-            finally:
-                conn.close()
 
     def list_user_payments(self, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
         return self._execute(
@@ -1652,9 +1638,8 @@ class DatabaseStore:
     def approve_payment_request(self, payment_id: str, *, reviewed_by: str) -> Optional[dict[str, Any]]:
         """Atomically approve a pending/submitted payment request and credit the user's wallet once."""
         now = _utc_now()
-        with self._lock:
-            conn = self._connect()
-            try:
+        with self._connection() as conn:
+            if True:
                 cur = conn.cursor()
                 cur.execute(
                     self._sql("SELECT * FROM payment_requests WHERE id = ?"),
@@ -1699,14 +1684,11 @@ class DatabaseStore:
                 rec["reviewed_at"] = now
                 rec["updated_at"] = now
                 return rec
-            finally:
-                conn.close()
 
     def reject_payment_request(self, payment_id: str, *, reviewed_by: str, reason: str = "") -> Optional[dict[str, Any]]:
         now = _utc_now()
-        with self._lock:
-            conn = self._connect()
-            try:
+        with self._connection() as conn:
+            if True:
                 cur = conn.cursor()
                 cur.execute(self._sql("SELECT * FROM payment_requests WHERE id = ?"), (payment_id,))
                 row = cur.fetchone()
@@ -1736,8 +1718,6 @@ class DatabaseStore:
                 rec["reviewed_at"] = now
                 rec["updated_at"] = now
                 return rec
-            finally:
-                conn.close()
 
     def credit_stripe_payment(
         self,
@@ -1751,9 +1731,8 @@ class DatabaseStore:
         Returns `(payment_record, newly_credited)`.
         """
         now = _utc_now()
-        with self._lock:
-            conn = self._connect()
-            try:
+        with self._connection() as conn:
+            if True:
                 cur = conn.cursor()
                 cur.execute(
                     self._sql("SELECT * FROM payment_requests WHERE external_ref = ?"),
@@ -1827,8 +1806,6 @@ class DatabaseStore:
                     },
                     True,
                 )
-            finally:
-                conn.close()
 
     # ---- Feedback & Contact Messages ----
 
