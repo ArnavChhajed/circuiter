@@ -107,13 +107,18 @@ def _send_via_smtp(
                     server.login(user, password)
                 server.send_message(msg)
         else:
+            allow_plaintext = os.environ.get("SMTP_ALLOW_PLAINTEXT", "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
             with smtplib.SMTP(host, port, timeout=10) as server:
                 server.ehlo()
-                try:
+                if server.has_extn("starttls"):
                     server.starttls(context=ctx)
                     server.ehlo()
-                except smtplib.SMTPNotSupportedError:
-                    pass
+                elif not allow_plaintext:
+                    return False, "SMTP error: server does not support STARTTLS (refusing plaintext)."
                 if user and password:
                     server.login(user, password)
                 server.send_message(msg)
