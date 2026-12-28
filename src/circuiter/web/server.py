@@ -2735,6 +2735,7 @@ def create_app(
                 routed_cleanly = len(rr.unrouted_nets) == 0
             if has_kicad:
                 drc_dict = _serialize_verif(run_drc(target_pcb))
+                (bdir / ".rehydrated_fallback").unlink(missing_ok=True)
 
             _refresh_fab(synced, target_pcb, bdir, allow_export=routed_cleanly)
 
