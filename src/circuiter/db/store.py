@@ -1582,12 +1582,19 @@ class DatabaseStore:
                             sender_name = ?,
                             confirmation_note = ?,
                             updated_at = ?
-                        WHERE id = ? AND user_id = ?
+                        WHERE id = ? AND user_id = ? AND status IN ('pending', 'submitted')
                         """
                     ),
                     (sender_name.strip()[:120], confirmation_note.strip()[:240], now, payment_id, user_id),
                 )
                 conn.commit()
+                if cur.rowcount == 0:
+                    cur.execute(
+                        self._sql("SELECT * FROM payment_requests WHERE id = ? AND user_id = ?"),
+                        (payment_id, user_id),
+                    )
+                    latest = cur.fetchone()
+                    return dict(latest) if latest is not None else rec
                 rec["status"] = "submitted"
                 rec["sender_name"] = sender_name.strip()[:120]
                 rec["confirmation_note"] = confirmation_note.strip()[:240]
@@ -1706,12 +1713,14 @@ class DatabaseStore:
                         UPDATE payment_requests
                         SET status = 'rejected', confirmation_note = ?,
                             reviewed_by = ?, reviewed_at = ?, updated_at = ?
-                        WHERE id = ?
+                        WHERE id = ? AND status != 'approved'
                         """
                     ),
                     (note, reviewed_by, now, now, payment_id),
                 )
                 conn.commit()
+                if cur.rowcount == 0:
+                    raise ValueError("Cannot reject an already-approved payment.")
                 rec["status"] = "rejected"
                 rec["confirmation_note"] = note
                 rec["reviewed_by"] = reviewed_by
