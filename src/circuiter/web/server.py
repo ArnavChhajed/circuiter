@@ -950,9 +950,7 @@ def create_app(
                 state["route_stats"] = None
                 state["drc"] = None
         is_imported_pcb = state.get("provider") == "kicad_upload" and bool(state.get("has_uploaded_pcb", True))
-        if is_imported_pcb:
-            # A rectangular fallback cannot preserve uploaded outlines/cutouts; never claim original DRC or export Gerbers.
-            state["drc"] = None
+        # Never export rectangular-fallback Gerbers for recovered boards that originally had an uploaded .kicad_pcb.
         _refresh_fab(ir, pcb_path, bdir, allow_export=(routed_cleanly and not is_imported_pcb))
 
     def _load_state(board_id: str, user_id: Optional[str] = None) -> dict[str, Any]:
@@ -1003,7 +1001,7 @@ def create_app(
                     ir_obj = CircuitIR.model_validate(ir_data)
                     pcb_path = bdir / f"{proj_name}.kicad_pcb"
                     autoroute_pcb(pcb_path)
-                    db_state["drc"] = None
+                    db_state["drc"] = _serialize_verif(run_drc(pcb_path)) if _kicad_available() else None
                     _refresh_fab(ir_obj, pcb_path, bdir, allow_export=False)
                 sp.write_text(json.dumps(db_state, indent=2) + "\n", encoding="utf-8")
             except Exception:
