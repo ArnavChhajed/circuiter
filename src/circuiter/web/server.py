@@ -14,6 +14,7 @@ Exposes REST endpoints for:
 from __future__ import annotations
 
 import contextvars
+import csv
 import datetime as _dt
 import io
 import json
@@ -27,8 +28,9 @@ import threading
 import time
 import uuid
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -98,7 +100,8 @@ from circuiter.web.billing import (
     verify_stripe_webhook_signature,
     zelle_config,
 )
-from circuiter.web.jobs import JobManager, ProgressFn
+from circuiter.web.email import email_delivery_config, send_feedback_email
+from circuiter.web.jobs import JobManager, JobQueueFullError, ProgressFn
 
 _BOARD_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -157,6 +160,19 @@ class AdviseRequest(BaseModel):
     provider: str = Field(default="demo")
     history: list[dict[str, str]] = Field(default_factory=list)
     thread_id: Optional[str] = Field(default=None)
+
+
+class FeedbackRequest(BaseModel):
+    name: str = Field(default="", max_length=120)
+    email: str = Field(default="", max_length=254)
+    category: str = Field(default="feedback", max_length=32)
+    message: str = Field(..., min_length=3, max_length=5000)
+    page_url: str = Field(default="", max_length=500)
+    website: str = Field(default="", max_length=200)  # Anti-spam honeypot (must stay blank)
+
+
+class FeedbackStatusRequest(BaseModel):
+    status: str = Field(..., pattern="^(new|read|replied|archived)$")
 
 
 class PreferencesUpdateRequest(BaseModel):
@@ -732,10 +748,19 @@ def create_app(
             return None
         return export_jlcpcb_fab_package(ir, pcb_path, fab_dir)
 
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            jobs.shutdown()
+            db.close()
+
     app = FastAPI(
         title="Circuiter Studio API",
         version="0.1.0",
         description="AI-native PCB design engine with deterministic KiCad generation, verified JLCPCB parts, and plain-English explanations.",
+        lifespan=_lifespan,
     )
     app.state.db = db
     app.state.jobs = jobs
@@ -752,6 +777,8 @@ def create_app(
 
     _PUBLIC_PREFIXES = (
         "/api/health",
+        "/api/readyz",
+        "/api/feedback",
         "/api/auth/register",
         "/api/auth/login",
         "/api/auth/logout",
@@ -760,6 +787,94 @@ def create_app(
         "/api/billing/pricing",
         "/api/billing/stripe/webhook",
     )
+
+    # Cache KiCad CLI version once at startup instead of spawning a subprocess on every health probe
+    _cached_kicad_version: Optional[str] = None
+    try:
+        _kexe = _require_kicad_cli()
+        _kproc = subprocess.run([_kexe, "--version"], capture_output=True, text=True, timeout=5)
+        _cached_kicad_version = _kproc.stdout.strip() or None
+    except Exception:
+        _cached_kicad_version = None
+
+    class _RequestSizeLimitMiddleware:
+        """Pure ASGI payload-size guard covering both Content-Length and chunked/undeclared bodies."""
+
+        def __init__(self, asgi_app: Any) -> None:
+            self.app = asgi_app
+
+        async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+            if scope.get("type") != "http":
+                await self.app(scope, receive, send)
+                return
+            path = str(scope.get("path") or "")
+            if not (path.startswith("/api/") or path == "/mcp"):
+                await self.app(scope, receive, send)
+                return
+
+            # Allow 1 MiB multipart framing overhead above the 25 MiB ZIP archive limit.
+            max_bytes = 26 * 1024 * 1024 if path == "/api/boards/upload-zip" else 2 * 1024 * 1024
+            limit_mb = 25 if path == "/api/boards/upload-zip" else 2
+
+            has_content_length = False
+            for k, v in scope.get("headers") or ():
+                if k.lower() == b"content-length":
+                    has_content_length = True
+                    try:
+                        size = int(v.decode("ascii"))
+                    except (ValueError, UnicodeDecodeError):
+                        resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+                        await resp(scope, receive, send)
+                        return
+                    if size > max_bytes:
+                        resp = JSONResponse(
+                            status_code=413,
+                            content={"detail": f"Request payload too large (limit {limit_mb} MB)."},
+                        )
+                        await resp(scope, receive, send)
+                        return
+                    break
+
+            method = str(scope.get("method") or "GET").upper()
+            if method in ("POST", "PUT", "PATCH") and not has_content_length:
+                # Stream-cap chunked/undeclared bodies before FastAPI buffers them.
+                chunks: list[bytes] = []
+                received = 0
+                while True:
+                    message = await receive()
+                    mtype = message.get("type")
+                    if mtype == "http.disconnect":
+                        return
+                    if mtype == "http.request":
+                        body = message.get("body") or b""
+                        received += len(body)
+                        if received > max_bytes:
+                            resp = JSONResponse(
+                                status_code=413,
+                                content={"detail": f"Request payload too large (limit {limit_mb} MB)."},
+                            )
+                            await resp(scope, receive, send)
+                            return
+                        if body:
+                            chunks.append(body)
+                        if not message.get("more_body", False):
+                            break
+                full_body = b"".join(chunks)
+                sent_body = False
+
+                async def _replay_receive() -> dict[str, Any]:
+                    nonlocal sent_body
+                    if not sent_body:
+                        sent_body = True
+                        return {"type": "http.request", "body": full_body, "more_body": False}
+                    return await receive()
+
+                await self.app(scope, _replay_receive, send)
+                return
+
+            await self.app(scope, receive, send)
+
+    app.add_middleware(_RequestSizeLimitMiddleware)
 
     @app.middleware("http")
     async def _security_headers_middleware(request: Request, call_next: Any) -> Response:
@@ -811,17 +926,94 @@ def create_app(
     def _state_path(board_id: str, user_id: Optional[str] = None) -> Path:
         return _board_dir(board_id, user_id) / "state.json"
 
+    def _rehydrate_kicad_files(bdir: Path, state: dict[str, Any]) -> None:
+        """Regenerate KiCad project files, routed copper, and fab exports from persisted IR."""
+        ir_data = state.get("ir")
+        if not isinstance(ir_data, dict):
+            return
+        ir = CircuitIR.model_validate(ir_data)
+        generate_kicad_project(ir, bdir)
+        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+        rs = state.get("route_stats")
+        was_routed = isinstance(rs, dict) and (
+            int(rs.get("segments_added") or 0) > 0
+            or int(rs.get("nets_routed") or 0) > 0
+            or int(rs.get("vias_added") or 0) > 0
+        )
+        routed_cleanly = False
+        if was_routed and pcb_path.exists():
+            try:
+                rr = autoroute_pcb(pcb_path)
+                routed_cleanly = len(rr.unrouted_nets) == 0
+            except Exception:
+                # Never present an unrouted rehydrated PCB as passing the original routed DRC.
+                state["route_stats"] = None
+                state["drc"] = None
+        is_imported_pcb = state.get("provider") == "kicad_upload" and bool(state.get("has_uploaded_pcb", True))
+        fallback_marker = bdir / ".rehydrated_fallback"
+        if is_imported_pcb:
+            fallback_marker.write_text("1", encoding="utf-8")
+        else:
+            fallback_marker.unlink(missing_ok=True)
+        # Never export rectangular-fallback Gerbers for recovered boards that originally had an uploaded .kicad_pcb.
+        _refresh_fab(ir, pcb_path, bdir, allow_export=(routed_cleanly and not is_imported_pcb))
+
     def _load_state(board_id: str, user_id: Optional[str] = None) -> dict[str, Any]:
         uid = _active_user_id(user_id)
         owner = db.get_board_owner(board_id)
         if owner is not None and owner != uid:
             raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
         sp = _state_path(board_id, uid)
+        local_state: Optional[dict[str, Any]] = None
         if sp.exists():
-            return json.loads(sp.read_text(encoding="utf-8"))
+            try:
+                local_state = json.loads(sp.read_text(encoding="utf-8"))
+            except Exception:
+                local_state = None
         db_state = db.get_board(board_id, user_id=uid)
         if db_state is not None:
+            bdir = _board_dir(board_id, uid)
+            ir_data = db_state.get("ir")
+            proj_name = ir_data.get("project_name") if isinstance(ir_data, dict) else None
+            pcb_exists = bool(proj_name and (bdir / f"{proj_name}.kicad_pcb").exists())
+            local_fresh = (
+                local_state is not None
+                and local_state.get("version") == db_state.get("version")
+                and local_state.get("updated_at") == db_state.get("updated_at")
+                and pcb_exists
+            )
+            if local_fresh:
+                return local_state  # type: ignore[return-value]
+            # DB is authoritative when local files are missing or stale (e.g. replica edit or restart).
+            # Only rebuild KiCad files when the PCB is missing or the live revision/IR changed;
+            # if only route_stats changed on an imported PCB that exists locally, re-route in place
+            # without publishing Gerbers or carrying over another replica's DRC report.
+            ir_or_ver_stale = (
+                not pcb_exists
+                or local_state is None
+                or local_state.get("version") != db_state.get("version")
+                or local_state.get("ir") != db_state.get("ir")
+            )
+            route_stale = local_state is not None and local_state.get("route_stats") != db_state.get("route_stats")
+            is_imported_pcb = db_state.get("provider") == "kicad_upload" and bool(
+                db_state.get("has_uploaded_pcb", True)
+            )
+            try:
+                bdir.mkdir(parents=True, exist_ok=True)
+                if ir_or_ver_stale or (route_stale and not is_imported_pcb):
+                    _rehydrate_kicad_files(bdir, db_state)
+                elif route_stale and pcb_exists and isinstance(ir_data, dict) and proj_name:
+                    ir_obj = CircuitIR.model_validate(ir_data)
+                    pcb_path = bdir / f"{proj_name}.kicad_pcb"
+                    autoroute_pcb(pcb_path)
+                    db_state["drc"] = _serialize_verif(run_drc(pcb_path)) if _kicad_available() else None
+                    _refresh_fab(ir_obj, pcb_path, bdir, allow_export=False)
+                sp.write_text(json.dumps(db_state, indent=2) + "\n", encoding="utf-8")
+            except Exception:
+                pass
             return db_state
+        if local_state is not None:
+            return local_state
         raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
 
     def _save_state(board_id: str, state: dict[str, Any], user_id: Optional[str] = None) -> None:
@@ -871,6 +1063,7 @@ def create_app(
         ir = CircuitIR.model_validate(state["ir"])
         pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
         artifacts = _find_board_artifacts(bdir, ir.project_name)
+        is_fallback_pcb = (bdir / ".rehydrated_fallback").exists() and state.get("provider") == "kicad_upload"
         return {
             "board_id": board_id,
             "created_at": state.get("created_at"),
@@ -880,7 +1073,7 @@ def create_app(
             "ir": state["ir"],
             "pcb_geometry": extract_pcb_geometry(pcb_path, ir),
             "erc": state.get("erc"),
-            "drc": state.get("drc"),
+            "drc": None if is_fallback_pcb else state.get("drc"),
             "datasheet_report": state.get("datasheet_report"),
             "route_stats": state.get("route_stats"),
             "diff": state.get("diff"),
@@ -918,15 +1111,35 @@ def create_app(
             return HTMLResponse("<h1>Circuiter Pricing</h1><p>Pricing page missing.</p>")
         return HTMLResponse(page.read_text(encoding="utf-8"))
 
+    @app.get("/contact", response_class=HTMLResponse)
+    @app.get("/feedback", response_class=HTMLResponse)
+    def contact_page() -> HTMLResponse:
+        page = _STATIC_DIR / "contact.html"
+        if not page.exists():
+            return HTMLResponse("<h1>Contact Circuiter</h1><p>Contact page missing.</p>")
+        return HTMLResponse(page.read_text(encoding="utf-8"))
+
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        try:
-            exe = _require_kicad_cli()
-            proc = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
-            kv = proc.stdout.strip() or None
-        except Exception:
-            kv = None
-        return {"status": "ok", "kicad_version": kv}
+        db_ok = db.ping()
+        return {
+            "status": "ok" if db_ok else "degraded",
+            "db_ok": db_ok,
+            "db_backend": db.backend,
+            "kicad_version": _cached_kicad_version,
+            "jobs": jobs.stats(),
+        }
+
+    @app.get("/api/readyz")
+    def readyz() -> Response:
+        db_ok = db.ping()
+        payload = {
+            "ready": db_ok,
+            "db_backend": db.backend,
+            "kicad_version": _cached_kicad_version,
+            "jobs": jobs.stats(),
+        }
+        return JSONResponse(status_code=200 if db_ok else 503, content=payload)
 
     @app.get("/api/boards")
     def list_boards() -> dict[str, Any]:
@@ -961,23 +1174,54 @@ def create_app(
 
     # ---- Day 11: Accounts, Sessions, and API Keys ----
 
-    _auth_rl_lock = threading.Lock()
-    _auth_rl_hits: dict[str, list[float]] = {}
+    _rl_lock = threading.Lock()
+    _rl_hits: dict[str, list[float]] = {}
 
-    def _enforce_auth_rate_limit(request: Request, *, limit: int = 30, window_s: float = 60.0) -> None:
-        client_ip = (request.client.host if request.client else "unknown") or "unknown"
-        with _auth_rl_lock:
+    def _client_ip(request: Request) -> str:
+        # Only trust proxy forwarding headers when explicitly opted in behind a sanitizing reverse proxy.
+        trust_proxy = os.environ.get("CIRCUITER_TRUST_PROXY", "0").strip().lower() in ("1", "true", "yes")
+        if trust_proxy:
+            xff = (request.headers.get("x-forwarded-for") or "").strip()
+            if xff:
+                first = xff.split(",")[0].strip()
+                if first:
+                    return first
+            xri = (request.headers.get("x-real-ip") or "").strip()
+            if xri:
+                return xri
+        return (request.client.host if request.client else "unknown") or "unknown"
+
+    def _enforce_rate_limit(
+        bucket: str,
+        key: str,
+        *,
+        limit: int,
+        window_s: float,
+        detail: str = "Too many requests. Please try again shortly.",
+    ) -> None:
+        full_key = f"{bucket}:{key}"
+        with _rl_lock:
             now = time.monotonic()
             cutoff = now - window_s
-            stale_ips = [ip for ip, ts in _auth_rl_hits.items() if not ts or max(ts) < cutoff]
-            for ip in stale_ips:
-                del _auth_rl_hits[ip]
-            hits = [t for t in _auth_rl_hits.get(client_ip, []) if t >= cutoff]
+            if len(_rl_hits) > 2048:
+                stale = [k for k, ts in _rl_hits.items() if not ts or max(ts) < cutoff]
+                for k in stale:
+                    del _rl_hits[k]
+            hits = [t for t in _rl_hits.get(full_key, []) if t >= cutoff]
             if len(hits) >= limit:
-                _auth_rl_hits[client_ip] = hits
-                raise HTTPException(status_code=429, detail="Too many authentication attempts. Try again shortly.")
+                _rl_hits[full_key] = hits
+                raise HTTPException(status_code=429, detail=detail, headers={"Retry-After": str(max(1, int(window_s)))})
             hits.append(now)
-            _auth_rl_hits[client_ip] = hits
+            _rl_hits[full_key] = hits
+
+    def _enforce_auth_rate_limit(request: Request, *, limit: int = 30, window_s: float = 60.0) -> None:
+        _enforce_rate_limit(
+            "auth",
+            _client_ip(request),
+            limit=limit,
+            window_s=window_s,
+            detail="Too many authentication attempts. Try again shortly.",
+        )
 
     def _is_https_request(request: Request) -> bool:
         if request.url.scheme == "https":
@@ -1477,6 +1721,113 @@ def create_app(
         _require_admin_user(request)
         return export_self_improve_sft(ws_root)
 
+    # ---- Feedback / Contact Us & Admin Data Export ----
+
+    @app.get("/api/feedback/config")
+    def feedback_public_config() -> dict[str, Any]:
+        cfg = email_delivery_config()
+        return {"email_delivery_enabled": bool(cfg["configured"])}
+
+    @app.post("/api/feedback", status_code=201)
+    def submit_feedback(request: Request, req: FeedbackRequest) -> dict[str, Any]:
+        # Silent drop for bot submissions filling the hidden honeypot field
+        if req.website.strip():
+            return {"ok": True, "id": "fb_received", "email_sent": False}
+
+        _enforce_rate_limit(
+            "feedback",
+            _client_ip(request),
+            limit=5,
+            window_s=600.0,
+            detail="You have sent several messages recently. Please wait a few minutes before sending another.",
+        )
+
+        user = getattr(request.state, "user", None)
+        uid = str(user["id"]) if isinstance(user, dict) and user.get("authenticated") else None
+        sender_name = req.name.strip() or (str(user.get("display_name") or "") if isinstance(user, dict) and user.get("authenticated") else "")
+        sender_email = req.email.strip() or (str(user.get("email") or "") if isinstance(user, dict) and user.get("authenticated") else "")
+
+        rec = db.create_feedback_message(
+            message=req.message,
+            name=sender_name,
+            email=sender_email,
+            category=req.category,
+            user_id=uid,
+            page_url=req.page_url,
+        )
+        sent, err = send_feedback_email(
+            feedback_id=str(rec["id"]),
+            name=sender_name,
+            sender_email=sender_email,
+            category=str(rec["category"]),
+            message=str(rec["message"]),
+            user_id=uid,
+            page_url=str(rec["page_url"]),
+        )
+        db.update_feedback_delivery(str(rec["id"]), email_sent=sent, email_error=err)
+        return {
+            "ok": True,
+            "id": rec["id"],
+            "email_sent": sent,
+            "message": "Thank you for reaching out! Your message has been received.",
+        }
+
+    @app.get("/api/admin/feedback")
+    def admin_list_feedback(
+        request: Request,
+        status: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        _require_admin_user(request)
+        return {
+            "messages": db.list_feedback_messages(status=status, limit=limit),
+            "email_config": email_delivery_config(),
+        }
+
+    @app.patch("/api/admin/feedback/{feedback_id}")
+    def admin_update_feedback(request: Request, feedback_id: str, req: FeedbackStatusRequest) -> dict[str, Any]:
+        _require_admin_user(request)
+        updated = db.update_feedback_status(feedback_id, req.status)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Feedback message not found.")
+        return {"message": updated}
+
+    @app.get("/api/admin/export/{table}")
+    def admin_export_table(
+        request: Request,
+        table: str,
+        fmt: str = Query(default="csv", pattern="^(csv|json)$"),
+        limit: int = Query(default=5000, ge=1, le=10000),
+    ) -> Response:
+        _require_admin_user(request)
+        if table not in ("users", "feedback", "boards", "prompts", "payments"):
+            raise HTTPException(status_code=400, detail="Unsupported table. Choose users, feedback, boards, prompts, or payments.")
+        rows = db.export_table_rows(table, limit=limit)
+        if fmt == "json":
+            return JSONResponse(
+                content={"table": table, "count": len(rows), "rows": rows},
+                headers={"Content-Disposition": f'attachment; filename="circuiter-{table}.json"'},
+            )
+        buf = io.StringIO()
+        if rows:
+            fieldnames = list(rows[0].keys())
+            writer = csv.DictWriter(buf, fieldnames=fieldnames)
+            writer.writeheader()
+            for r in rows:
+                safe_row = {}
+                for k, v in r.items():
+                    s = "" if v is None else str(v)
+                    # Neutralize spreadsheet formula injection
+                    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+                        s = "'" + s
+                    safe_row[k] = s
+                writer.writerow(safe_row)
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="circuiter-{table}.csv"'},
+        )
+
     # ---- Billing, Token Usage Metering, Stripe Checkout & Zelle Top-Ups ----
 
     @app.get("/api/billing/pricing")
@@ -1956,6 +2307,7 @@ def create_app(
             "updated_at": now,
             "version": 1,
             "provider": "kicad_upload",
+            "has_uploaded_pcb": bool(pcb_src is not None and pcb_src.exists()),
             "ir": ir.model_dump(),
             "erc": _serialize_verif(erc_rep),
             "drc": _serialize_verif(drc_rep),
@@ -2214,17 +2566,27 @@ def create_app(
             bdir = _board_dir(board_id)
             rev_dir = Path(pending["rev_dir"])
             new_ir = CircuitIR.model_validate(pending["ir"])
-            for fname in (
-                f"{new_ir.project_name}.kicad_pro",
-                f"{new_ir.project_name}.kicad_sch",
-                f"{new_ir.project_name}.kicad_pcb",
-                f"{new_ir.project_name}.circuiter.json",
-                "EXPLANATION.md",
-                "builder_code.py",
-            ):
-                src = rev_dir / fname
-                if src.exists():
-                    (bdir / fname).write_bytes(src.read_bytes())
+            staged_pcb = rev_dir / f"{new_ir.project_name}.kicad_pcb"
+            if staged_pcb.exists():
+                for fname in (
+                    f"{new_ir.project_name}.kicad_pro",
+                    f"{new_ir.project_name}.kicad_sch",
+                    f"{new_ir.project_name}.kicad_pcb",
+                    f"{new_ir.project_name}.circuiter.json",
+                    "EXPLANATION.md",
+                    "builder_code.py",
+                ):
+                    src = rev_dir / fname
+                    if src.exists():
+                        (bdir / fname).write_bytes(src.read_bytes())
+            else:
+                # Rehydrate staged files from persisted pending IR when rev_dir is absent (restart / replica).
+                bdir.mkdir(parents=True, exist_ok=True)
+                _rehydrate_kicad_files(bdir, pending)
+                if pending.get("explanation_md"):
+                    (bdir / "EXPLANATION.md").write_text(str(pending["explanation_md"]), encoding="utf-8")
+                if pending.get("builder_code"):
+                    (bdir / "builder_code.py").write_text(str(pending["builder_code"]), encoding="utf-8")
 
             pcb_path = bdir / f"{new_ir.project_name}.kicad_pcb"
             _refresh_fab(new_ir, pcb_path, bdir, allow_export=bool(pending.get("routed_cleanly")))
@@ -2373,6 +2735,7 @@ def create_app(
                 routed_cleanly = len(rr.unrouted_nets) == 0
             if has_kicad:
                 drc_dict = _serialize_verif(run_drc(target_pcb))
+                (bdir / ".rehydrated_fallback").unlink(missing_ok=True)
 
             _refresh_fab(synced, target_pcb, bdir, allow_export=routed_cleanly)
 
@@ -2519,6 +2882,7 @@ def create_app(
                 raise HTTPException(status_code=404, detail="PCB file not found for board.")
             rr = autoroute_pcb(pcb_path)
             drc_after = run_drc(pcb_path) if _kicad_available() else None
+            (bdir / ".rehydrated_fallback").unlink(missing_ok=True)
             _refresh_fab(ir, pcb_path, bdir, allow_export=(len(rr.unrouted_nets) == 0))
             state["route_stats"] = rr.model_dump()
             state["drc"] = _serialize_verif(drc_after)
@@ -2881,6 +3245,9 @@ def create_app(
 
         try:
             job = jobs.submit(user_id=uid, kind="design", fn=_worker, initial_message="Queued board design")
+        except JobQueueFullError as exc:
+            _release_billing_quota(uid, reservation)
+            raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
         except Exception:
             _release_billing_quota(uid, reservation)
             raise
@@ -2917,6 +3284,9 @@ def create_app(
                 fn=_worker,
                 initial_message=f"Queued edit for {board_id}",
             )
+        except JobQueueFullError as exc:
+            _release_billing_quota(uid, reservation)
+            raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
         except Exception:
             _release_billing_quota(uid, reservation)
             raise

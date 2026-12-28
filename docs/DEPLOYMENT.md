@@ -72,3 +72,25 @@ Every registered account starts with **6 free circuit builds** and **10 free Har
   - `CIRCUITER_ZELLE_RECIPIENT=payments@yourdomain.com` (or your Zelle-enrolled US phone number).
   - `CIRCUITER_ZELLE_NAME=Circuiter LLC` — recipient name displayed to users on `/pricing`.
   - Users receive a unique memo code (e.g. `CIRC-7K9M2P`), send via their banking app, and submit their sender name. Approve or reject pending transfers with one click inside Studio's **Analytics → Payments & Zelle Verification Queue**.
+
+## 8. Feedback / Contact Us Email Delivery (`/contact`)
+
+Messages submitted on `/contact` (or `/feedback`) are always saved to the `feedback_messages` database table and visible inside Studio's **Analytics → Feedback & Contact Inbox**. To receive every message in your personal email inbox automatically:
+
+- Set `CIRCUITER_CONTACT_EMAIL=you@example.com` (defaults to the first email in `CIRCUITER_ADMIN_EMAILS`).
+- **Option A — Resend (Recommended, 100 free emails/day):**
+  - `RESEND_API_KEY=re_...`
+  - `CIRCUITER_FROM_EMAIL="Circuiter Feedback <feedback@yourdomain.com>"` (optional; defaults to Resend's onboarding sender for testing).
+- **Option B — Gmail or any SMTP server:**
+  - `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`
+  - `SMTP_USER=you@gmail.com`, `SMTP_PASSWORD=<16-char Gmail App Password>`
+
+## 9. Cloud User Database, Scaling & Reliability Tuning
+
+- **Managed PostgreSQL (Recommended for production):** Point `DATABASE_URL` at a managed Postgres database such as **Supabase**, **Neon**, **Render Postgres**, or **Railway Postgres**. All accounts, saved chats, hardware memories, boards (`state_json`), billing ledgers, and feedback messages persist in the cloud and follow users across every device (with automatic KiCad file rehydration if a container restarts).
+- **Viewing & Exporting User Data:** View live tables directly in your Postgres provider's web Table Editor (e.g. Supabase Studio / Neon Console), or download sanitized CSV/JSON snapshots from Studio's **Analytics → Database Exports** (`GET /api/admin/export/{users|feedback|boards|prompts|payments}`).
+- **Production Scaling Knobs:**
+  - `CIRCUITER_DB_POOL_SIZE=10` — bounded PostgreSQL connection pool size per app instance.
+  - `CIRCUITER_MAX_WORKERS=4` — concurrent KiCad/LLM background build workers.
+  - `CIRCUITER_MAX_PENDING_JOBS=32` — backpressure cap returning HTTP `503` with `Retry-After` instead of exhausting RAM under traffic spikes.
+  - Health & Readiness Probes: `GET /api/health` (cached KiCad check + DB ping) and `GET /api/readyz` (`200` when DB is reachable, `503` otherwise).
