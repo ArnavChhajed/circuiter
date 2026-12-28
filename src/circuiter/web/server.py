@@ -797,23 +797,78 @@ def create_app(
     except Exception:
         _cached_kicad_version = None
 
-    @app.middleware("http")
-    async def _request_size_guard_middleware(request: Request, call_next: Any) -> Response:
-        path = request.url.path
-        if path.startswith("/api/") or path == "/mcp":
-            cl = request.headers.get("content-length")
-            if cl:
-                try:
-                    size = int(cl)
-                except ValueError:
-                    return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
-                max_bytes = 25 * 1024 * 1024 if path == "/api/boards/upload-zip" else 2 * 1024 * 1024
-                if size > max_bytes:
-                    return JSONResponse(
+    class _RequestSizeLimitMiddleware:
+        """Pure ASGI payload-size guard covering both Content-Length and chunked/undeclared bodies."""
+
+        def __init__(self, asgi_app: Any) -> None:
+            self.app = asgi_app
+
+        async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+            if scope.get("type") != "http":
+                await self.app(scope, receive, send)
+                return
+            path = str(scope.get("path") or "")
+            if not (path.startswith("/api/") or path == "/mcp"):
+                await self.app(scope, receive, send)
+                return
+
+            # Allow 1 MiB multipart framing overhead above the 25 MiB ZIP archive limit.
+            max_bytes = 26 * 1024 * 1024 if path == "/api/boards/upload-zip" else 2 * 1024 * 1024
+            limit_mb = 25 if path == "/api/boards/upload-zip" else 2
+
+            for k, v in scope.get("headers") or ():
+                if k.lower() == b"content-length":
+                    try:
+                        size = int(v.decode("ascii"))
+                    except (ValueError, UnicodeDecodeError):
+                        resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+                        await resp(scope, receive, send)
+                        return
+                    if size > max_bytes:
+                        resp = JSONResponse(
+                            status_code=413,
+                            content={"detail": f"Request payload too large (limit {limit_mb} MB)."},
+                        )
+                        await resp(scope, receive, send)
+                        return
+                    break
+
+            received = 0
+            too_large = False
+
+            class _PayloadTooLarge(Exception):
+                pass
+
+            async def _limited_receive() -> dict[str, Any]:
+                nonlocal received, too_large
+                message = await receive()
+                if message.get("type") == "http.request":
+                    body = message.get("body") or b""
+                    received += len(body)
+                    if received > max_bytes:
+                        too_large = True
+                        raise _PayloadTooLarge()
+                return message
+
+            response_started = False
+
+            async def _tracking_send(message: dict[str, Any]) -> None:
+                nonlocal response_started
+                if message.get("type") == "http.response.start":
+                    response_started = True
+                await send(message)
+
+            try:
+                await self.app(scope, _limited_receive, _tracking_send)
+            except _PayloadTooLarge:
+                if not response_started:
+                    resp = JSONResponse(
                         status_code=413,
-                        content={"detail": f"Request payload too large (limit {max_bytes // (1024 * 1024)} MB)."},
+                        content={"detail": f"Request payload too large (limit {limit_mb} MB)."},
                     )
-        return await call_next(request)
+                    await resp(scope, receive, send)
+
+    app.add_middleware(_RequestSizeLimitMiddleware)
 
     @app.middleware("http")
     async def _security_headers_middleware(request: Request, call_next: Any) -> Response:
