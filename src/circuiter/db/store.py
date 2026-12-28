@@ -7,13 +7,15 @@ import hashlib
 import hmac
 import json
 import os
+import queue
 import secrets
 import sqlite3
 import threading
 import uuid
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 LOCAL_USER_ID = "local"
 
@@ -216,6 +218,21 @@ _SCHEMA_SQL = [
         updated_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS feedback_messages (
+        id TEXT PRIMARY KEY,
+        user_id TEXT,
+        name TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'feedback',
+        message TEXT NOT NULL,
+        page_url TEXT NOT NULL DEFAULT '',
+        email_sent INTEGER NOT NULL DEFAULT 0,
+        email_error TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'new',
+        created_at TEXT NOT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_boards_user_updated ON boards (user_id, updated_at)",
     "CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs (user_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_job_events_job_id ON job_events (job_id, id)",
@@ -227,6 +244,8 @@ _SCHEMA_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_usage_ledger_user ON usage_ledger (user_id, id)",
     "CREATE INDEX IF NOT EXISTS idx_payment_requests_user ON payment_requests (user_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_payment_requests_status ON payment_requests (status, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback_messages (created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback_messages (status, created_at)",
 ]
 
 _USER_MIGRATION_COLUMNS = [
@@ -271,6 +290,12 @@ class DatabaseStore:
             self._pg_mod = psycopg
             self._pg_dict_row = dict_row
             self._sqlite_path: Optional[Path] = None
+            try:
+                pool_size = max(2, min(50, int(os.environ.get("CIRCUITER_DB_POOL_SIZE", "10"))))
+            except ValueError:
+                pool_size = 10
+            self._pg_pool: Optional[queue.LifoQueue[Any]] = queue.LifoQueue(maxsize=pool_size)
+            self._pg_sem: Optional[threading.BoundedSemaphore] = threading.BoundedSemaphore(pool_size)
         else:
             if raw.startswith("sqlite:///"):
                 db_path = Path(raw[len("sqlite:///") :])
@@ -280,6 +305,8 @@ class DatabaseStore:
             self._sqlite_path = db_path
             self._pg_mod = None
             self._pg_dict_row = None
+            self._pg_pool = None
+            self._pg_sem = None
 
         self._init_schema()
 
@@ -289,13 +316,94 @@ class DatabaseStore:
 
     def _connect(self) -> Any:
         if self._is_postgres:
-            return self._pg_mod.connect(self.db_url, row_factory=self._pg_dict_row)
+            return self._pg_mod.connect(self.db_url, row_factory=self._pg_dict_row, connect_timeout=10)
         assert self._sqlite_path is not None
         conn = sqlite3.connect(str(self._sqlite_path), timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
+
+    @contextmanager
+    def _connection(self) -> Iterator[Any]:
+        """Acquire a pooled PostgreSQL connection or locked SQLite connection."""
+        if not self._is_postgres:
+            with self._lock:
+                conn = self._connect()
+                try:
+                    yield conn
+                finally:
+                    conn.close()
+            return
+
+        assert self._pg_pool is not None and self._pg_sem is not None
+        self._pg_sem.acquire()
+        conn: Any = None
+        broken = False
+        try:
+            try:
+                conn = self._pg_pool.get_nowait()
+                if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+            except queue.Empty:
+                conn = None
+            if conn is None:
+                conn = self._connect()
+            try:
+                yield conn
+            except Exception:
+                broken = True
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+        finally:
+            if conn is not None:
+                if broken or getattr(conn, "closed", False) or getattr(conn, "broken", False):
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        self._pg_pool.put_nowait(conn)
+                    except queue.Full:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+            self._pg_sem.release()
+
+    def close(self) -> None:
+        """Close any idle pooled connections during graceful server shutdown."""
+        if self._pg_pool is not None:
+            while True:
+                try:
+                    conn = self._pg_pool.get_nowait()
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                except queue.Empty:
+                    break
+
+    def ping(self) -> bool:
+        """Fast connectivity check for /api/health and /api/readyz."""
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT 1")
+                cur.fetchone()
+            return True
+        except Exception:
+            return False
 
     def _sql(self, query: str) -> str:
         if self._is_postgres:
@@ -304,23 +412,19 @@ class DatabaseStore:
 
     def _execute(self, query: str, params: tuple[Any, ...] = (), *, fetch: str = "none") -> Any:
         sql = self._sql(query)
-        with self._lock:
-            conn = self._connect()
-            try:
-                cur = conn.cursor()
-                cur.execute(sql, params)
-                if fetch == "one":
-                    row = cur.fetchone()
-                    conn.commit()
-                    return dict(row) if row is not None else None
-                if fetch == "all":
-                    rows = cur.fetchall()
-                    conn.commit()
-                    return [dict(r) for r in rows]
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            if fetch == "one":
+                row = cur.fetchone()
                 conn.commit()
-                return getattr(cur, "lastrowid", None)
-            finally:
-                conn.close()
+                return dict(row) if row is not None else None
+            if fetch == "all":
+                rows = cur.fetchall()
+                conn.commit()
+                return [dict(r) for r in rows]
+            conn.commit()
+            return getattr(cur, "lastrowid", None)
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -1725,3 +1829,132 @@ class DatabaseStore:
                 )
             finally:
                 conn.close()
+
+    # ---- Feedback & Contact Messages ----
+
+    def create_feedback_message(
+        self,
+        *,
+        message: str,
+        name: str = "",
+        email: str = "",
+        category: str = "feedback",
+        user_id: Optional[str] = None,
+        page_url: str = "",
+    ) -> dict[str, Any]:
+        fid = f"fb_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        clean_cat = (category or "feedback").strip().lower()[:32] or "feedback"
+        self._execute(
+            """
+            INSERT INTO feedback_messages
+            (id, user_id, name, email, category, message, page_url, email_sent, email_error, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', 'new', ?)
+            """,
+            (
+                fid,
+                user_id,
+                name.strip()[:120],
+                email.strip()[:254],
+                clean_cat,
+                message.strip()[:5000],
+                page_url.strip()[:500],
+                now,
+            ),
+        )
+        return {
+            "id": fid,
+            "user_id": user_id,
+            "name": name.strip()[:120],
+            "email": email.strip()[:254],
+            "category": clean_cat,
+            "message": message.strip()[:5000],
+            "page_url": page_url.strip()[:500],
+            "email_sent": False,
+            "email_error": "",
+            "status": "new",
+            "created_at": now,
+        }
+
+    def update_feedback_delivery(self, feedback_id: str, *, email_sent: bool, email_error: str = "") -> None:
+        self._execute(
+            "UPDATE feedback_messages SET email_sent = ?, email_error = ? WHERE id = ?",
+            (1 if email_sent else 0, email_error[:500], feedback_id),
+        )
+
+    def list_feedback_messages(self, *, status: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+        lim = max(1, min(int(limit), 500))
+        if status and status in ("new", "read", "replied", "archived"):
+            rows = self._execute(
+                """
+                SELECT id, user_id, name, email, category, message, page_url, email_sent, email_error, status, created_at
+                FROM feedback_messages
+                WHERE status = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (status, lim),
+                fetch="all",
+            )
+        else:
+            rows = self._execute(
+                """
+                SELECT id, user_id, name, email, category, message, page_url, email_sent, email_error, status, created_at
+                FROM feedback_messages
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (lim,),
+                fetch="all",
+            )
+        for r in rows:
+            r["email_sent"] = bool(r.get("email_sent"))
+        return rows
+
+    def update_feedback_status(self, feedback_id: str, status: str) -> Optional[dict[str, Any]]:
+        if status not in ("new", "read", "replied", "archived"):
+            raise ValueError("Invalid feedback status")
+        self._execute("UPDATE feedback_messages SET status = ? WHERE id = ?", (status, feedback_id))
+        row = self._execute(
+            """
+            SELECT id, user_id, name, email, category, message, page_url, email_sent, email_error, status, created_at
+            FROM feedback_messages WHERE id = ?
+            """,
+            (feedback_id,),
+            fetch="one",
+        )
+        if row is not None:
+            row["email_sent"] = bool(row.get("email_sent"))
+        return row
+
+    def export_table_rows(self, table: str, *, limit: int = 5000) -> list[dict[str, Any]]:
+        """Return sanitized rows for admin CSV/JSON data export (never exposes password/secret hashes)."""
+        lim = max(1, min(int(limit), 10000))
+        queries = {
+            "users": (
+                "SELECT id, email, display_name, auth_provider, is_admin, self_improve_opt_in, "
+                "credit_balance_cents, trial_builds_used, trial_advisor_used, total_tokens_used, "
+                "total_spent_cents, last_login_at, created_at FROM users ORDER BY created_at DESC LIMIT ?"
+            ),
+            "feedback": (
+                "SELECT id, user_id, name, email, category, message, page_url, email_sent, email_error, "
+                "status, created_at FROM feedback_messages ORDER BY created_at DESC LIMIT ?"
+            ),
+            "boards": (
+                "SELECT board_id, user_id, project_name, version, created_at, updated_at "
+                "FROM boards ORDER BY updated_at DESC LIMIT ?"
+            ),
+            "prompts": (
+                "SELECT id, user_id, board_id, kind, provider, prompt_text, tags_json, success, "
+                "erc_errors, drc_errors, created_at FROM prompt_events ORDER BY id DESC LIMIT ?"
+            ),
+            "payments": (
+                "SELECT id, user_id, method, amount_cents, status, reference_code, sender_name, "
+                "confirmation_note, reviewed_by, reviewed_at, created_at FROM payment_requests "
+                "ORDER BY created_at DESC LIMIT ?"
+            ),
+        }
+        q = queries.get(table)
+        if not q:
+            raise ValueError(f"Unsupported export table: {table}")
+        return self._execute(q, (lim,), fetch="all")

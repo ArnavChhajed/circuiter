@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Feedback &amp; Contact Us — Circuiter Studio</title>
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem("circuiter_theme");
+        document.documentElement.dataset.theme = (t === "dark") ? "dark" : "light";
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #faf7f2;
+      --surface-1: #ffffff;
+      --surface-2: #f4eee4;
+      --surface-3: #eae0d2;
+      --border: rgba(66, 46, 28, 0.12);
+      --border-strong: rgba(66, 46, 28, 0.22);
+      --border-gold: rgba(154, 101, 48, 0.42);
+      --text: #241b13;
+      --text-2: #5d4d3e;
+      --text-3: #8a7968;
+      --gold: #9a6530;
+      --gold-bright: #7c4f23;
+      --gold-soft: rgba(154, 101, 48, 0.11);
+      --emerald: #166544;
+      --emerald-soft: rgba(31, 122, 83, 0.11);
+      --rose: #b22a3e;
+      --rose-soft: rgba(196, 59, 78, 0.11);
+      --nav-bg: rgba(250, 247, 242, 0.88);
+      --brand-bg: linear-gradient(145deg, #3b2a1d 0%, #241a12 100%);
+      --brand-fg: #f3dec0;
+      --btn-primary-bg: linear-gradient(135deg, #3c2b1e 0%, #281c13 100%);
+      --btn-primary-hover: linear-gradient(135deg, #4f3928 0%, #342419 100%);
+      --btn-primary-fg: #faf5ed;
+      --card-shadow: 0 18px 44px rgba(58, 39, 21, 0.08);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-display: "Newsreader", Georgia, serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #070709;
+      --surface-1: #0d0d11;
+      --surface-2: #131319;
+      --surface-3: #1b1a21;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --border-gold: rgba(212, 175, 95, 0.36);
+      --text: #f4f3ef;
+      --text-2: #a8a69e;
+      --text-3: #6f6d66;
+      --gold: #d4af5f;
+      --gold-bright: #ecd193;
+      --gold-soft: rgba(212, 175, 95, 0.12);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.12);
+      --rose: #f43f5e;
+      --rose-soft: rgba(244, 63, 94, 0.12);
+      --nav-bg: rgba(7, 7, 9, 0.82);
+      --brand-bg: linear-gradient(145deg, #1b1812 0%, #0d0d11 100%);
+      --brand-fg: #ecd193;
+      --btn-primary-bg: linear-gradient(135deg, #e6c982 0%, #c9a14a 55%, #a98130 100%);
+      --btn-primary-hover: linear-gradient(135deg, #ecd193 0%, #d4af5f 55%, #b58c38 100%);
+      --btn-primary-fg: #0b0905;
+      --card-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+    a { color: inherit; text-decoration: none; }
+
+    .nav-wrap {
+      position: sticky; top: 0; z-index: 40;
+      background: var(--nav-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+    }
+    .container { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      min-height: 64px; gap: 14px; flex-wrap: wrap; padding: 8px 0;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: -0.02em; }
+    .brand-mark {
+      width: 30px; height: 30px; border-radius: 8px;
+      background: var(--brand-bg); border: 1px solid var(--border-gold);
+      color: var(--brand-fg); display: inline-flex; align-items: center; justify-content: center;
+    }
+    nav { display: flex; align-items: center; gap: 18px; font-size: 13.5px; color: var(--text-2); flex-wrap: wrap; }
+    nav a.nav-link:hover, nav a.nav-link.active { color: var(--text); }
+    .nav-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      padding: 8px 15px; border-radius: 9px; font-family: inherit; font-weight: 500;
+      font-size: 13.5px; cursor: pointer; border: 1px solid transparent; transition: all 0.16s ease;
+    }
+    .btn-ghost { background: transparent; color: var(--text-2); border-color: var(--border); }
+    .btn-ghost:hover { color: var(--text); background: var(--surface-2); border-color: var(--border-strong); }
+    .btn-gold {
+      background: var(--btn-primary-bg); color: var(--btn-primary-fg);
+      font-weight: 600; border-color: var(--border-gold);
+    }
+    .btn-gold:hover { background: var(--btn-primary-hover); transform: translateY(-1px); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+
+    main { padding: 56px 0 88px; }
+    .hero { text-align: center; max-width: 680px; margin: 0 auto 40px; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 12px; border-radius: 999px;
+      border: 1px solid var(--border-gold); background: var(--gold-soft);
+      font-family: var(--font-mono); font-size: 11px; color: var(--gold-bright);
+      letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-family: var(--font-display);
+      font-size: clamp(32px, 5vw, 48px);
+      line-height: 1.08;
+      letter-spacing: -0.025em;
+      font-weight: 600;
+    }
+    .hero p {
+      margin: 0;
+      color: var(--text-2);
+      font-size: 16px;
+      line-height: 1.6;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.45fr 0.85fr;
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .grid { grid-template-columns: 1fr; }
+      nav a.nav-link { display: none; }
+    }
+
+    .card {
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: var(--card-shadow);
+    }
+    .card h2 {
+      margin: 0 0 6px;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+    .card-sub {
+      margin: 0 0 22px;
+      font-size: 13.5px;
+      color: var(--text-2);
+      line-height: 1.55;
+    }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 560px) {
+      .field-row { grid-template-columns: 1fr; }
+    }
+    .field { margin-bottom: 16px; }
+    .field label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-2);
+      margin-bottom: 6px;
+    }
+    .field input, .field textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 11px 13px;
+      font-family: inherit;
+      font-size: 14px;
+      line-height: 1.5;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .field input:focus, .field textarea:focus {
+      border-color: var(--gold);
+      box-shadow: 0 0 0 3px var(--gold-soft);
+    }
+    .field textarea {
+      min-height: 165px;
+      resize: vertical;
+    }
+    .char-hint {
+      display: flex; justify-content: space-between;
+      font-size: 11.5px; color: var(--text-3); margin-top: 6px;
+    }
+
+    .cat-pills {
+      display: flex; flex-wrap: wrap; gap: 8px;
+    }
+    .cat-pill {
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text-2);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .cat-pill:hover { color: var(--text); border-color: var(--gold); }
+    .cat-pill.active {
+      background: var(--gold-soft);
+      border-color: var(--border-gold);
+      color: var(--gold-bright);
+      font-weight: 600;
+    }
+
+    /* Hidden anti-spam honeypot */
+    .hp-field {
+      position: absolute;
+      left: -9999px;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .alert {
+      border-radius: 11px;
+      padding: 13px 15px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      margin-bottom: 18px;
+      display: none;
+    }
+    .alert.show { display: block; }
+    .alert-ok {
+      background: var(--emerald-soft);
+      border: 1px solid rgba(31, 122, 83, 0.35);
+      color: var(--emerald);
+    }
+    .alert-err {
+      background: var(--rose-soft);
+      border: 1px solid rgba(196, 59, 78, 0.35);
+      color: var(--rose);
+    }
+
+    .side-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .side-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+    }
+    .side-item strong {
+      display: block;
+      font-size: 13.5px;
+      margin-bottom: 4px;
+      color: var(--text);
+    }
+    .side-item p {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--text-2);
+    }
+    .side-links {
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-2);
+    }
+    .side-links a {
+      color: var(--gold-bright);
+      font-weight: 500;
+    }
+    .side-links a:hover { text-decoration: underline; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 42px;
+      color: var(--text-3);
+      font-size: 13px;
+    }
+    .footer-inner {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+    }
+    footer a:hover { color: var(--gold-bright); }
+  </style>
+</head>
+<body>
+  <div class="nav-wrap">
+    <div class="container">
+      <header>
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="6" y="6" width="12" height="12" rx="2"/>
+              <path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5"/>
+            </svg>
+          </span>
+          <span>Circuiter Studio</span>
+        </a>
+        <nav>
+          <a class="nav-link" href="/">Home</a>
+          <a class="nav-link" href="/studio">Studio</a>
+          <a class="nav-link" href="/pricing">Pricing</a>
+          <a class="nav-link active" href="/contact">Contact &amp; Feedback</a>
+          <div class="nav-actions">
+            <button type="button" class="btn btn-ghost" id="btn-theme-toggle" title="Switch between Warm Light and Obsidian &amp; Gold Dark themes">Dark</button>
+            <a class="btn btn-gold" href="/studio">Open Studio &rarr;</a>
+          </div>
+        </nav>
+      </header>
+    </div>
+  </div>
+
+  <main class="container">
+    <section class="hero">
+      <div class="eyebrow">We&rsquo;re Listening</div>
+      <h1>Share your thoughts, ideas, or questions.</h1>
+      <p>
+        We genuinely appreciate every piece of feedback, bug report, or circuit idea you send our way.
+        Your messages go straight to the team building Circuiter &mdash; and directly shape what we improve next.
+      </p>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h2>Send us a message</h2>
+        <p class="card-sub">
+          Tell us what you&rsquo;re building, what felt great, or what broke. Leave your email if you&rsquo;d like a personal reply.
+        </p>
+
+        <div class="alert alert-ok" id="alert-ok" role="status"></div>
+        <div class="alert alert-err" id="alert-err" role="alert"></div>
+
+        <form id="feedback-form" novalidate>
+          <div class="field">
+            <label>What is this about?</label>
+            <div class="cat-pills" id="cat-pills" role="radiogroup" aria-label="Message topic">
+              <button type="button" class="cat-pill active" data-cat="feedback">Product Feedback</button>
+              <button type="button" class="cat-pill" data-cat="feature">Feature Idea</button>
+              <button type="button" class="cat-pill" data-cat="bug">Bug Report</button>
+              <button type="button" class="cat-pill" data-cat="billing">Billing &amp; Account</button>
+              <button type="button" class="cat-pill" data-cat="general">Just Saying Hi</button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field" style="margin-bottom:0;">
+              <label for="fb-name">Your name <span style="font-weight:400; color:var(--text-3);">(optional)</span></label>
+              <input id="fb-name" name="name" type="text" maxlength="120" placeholder="Alex Rivera" autocomplete="name" />
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label for="fb-email">Email for a reply <span style="font-weight:400; color:var(--text-3);">(optional)</span></label>
+              <input id="fb-email" name="email" type="email" maxlength="254" placeholder="you@example.com" autocomplete="email" />
+            </div>
+          </div>
+
+          <!-- Hidden honeypot to stop automated spam bots -->
+          <div class="hp-field" aria-hidden="true">
+            <label for="fb-website">Website</label>
+            <input id="fb-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+          </div>
+
+          <div class="field">
+            <label for="fb-message">Your message or feedback</label>
+            <textarea id="fb-message" name="message" maxlength="5000" required placeholder="Share your thoughts, describe a board you'd love Circuiter to handle better, or report an issue you ran into..."></textarea>
+            <div class="char-hint">
+              <span>Every note is read by a human.</span>
+              <span id="char-count">0 / 5000</span>
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-gold" id="btn-submit" style="width:100%; padding:12px 18px; font-size:14.5px;">
+            Send Message &rarr;
+          </button>
+        </form>
+      </div>
+
+      <aside class="card">
+        <h2>How your feedback helps</h2>
+        <p class="card-sub">Circuiter is built alongside real hardware makers and engineers.</p>
+        <div class="side-list">
+          <div class="side-item">
+            <strong>Direct to the founder</strong>
+            <p>Messages are logged securely and forwarded straight to our inbox so nothing gets buried in a ticket queue.</p>
+          </div>
+          <div class="side-item">
+            <strong>Hardware &amp; part requests</strong>
+            <p>Want a specific MCU, sensor, connector, or JLCPCB part added to our verified library? Drop the part number and we&rsquo;ll prioritize it.</p>
+          </div>
+          <div class="side-item">
+            <strong>Fast bug turnarounds</strong>
+            <p>If an ERC/DRC check, schematic view, or export looked off, tell us what prompt you ran and we&rsquo;ll reproduce and fix it.</p>
+          </div>
+        </div>
+        <div class="side-links">
+          <a href="/studio">&larr; Return to Circuiter Studio</a>
+          <a href="/pricing">View Free Trial &amp; Usage Pricing &rarr;</a>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <span>Circuiter Studio &mdash; Human-first AI PCB Design</span>
+      <div style="display:flex; gap:18px;">
+        <a href="/">Home</a>
+        <a href="/studio">Studio</a>
+        <a href="/pricing">Pricing</a>
+        <a href="/contact">Contact</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let selectedCategory = "feedback";
+
+    // Theme toggle synced with Studio & Landing
+    const themeToggle = $("btn-theme-toggle");
+    const syncThemeBtn = () => {
+      const isDark = document.documentElement.dataset.theme === "dark";
+      if (themeToggle) themeToggle.textContent = isDark ? "Light" : "Dark";
+    };
+    syncThemeBtn();
+    themeToggle?.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("circuiter_theme", next); } catch {}
+      syncThemeBtn();
+    });
+
+    // Category selector
+    document.querySelectorAll("#cat-pills .cat-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedCategory = btn.dataset.cat || "feedback";
+        document.querySelectorAll("#cat-pills .cat-pill").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+      });
+    });
+
+    // Character counter
+    const msgEl = $("fb-message");
+    const countEl = $("char-count");
+    msgEl?.addEventListener("input", () => {
+      if (countEl) countEl.textContent = `${msgEl.value.length} / 5000`;
+    });
+
+    // Pre-fill name/email if signed in
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/me");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.user && data.user.authenticated) {
+          if ($("fb-name") && !$("fb-name").value && data.user.display_name) {
+            $("fb-name").value = data.user.display_name;
+          }
+          if ($("fb-email") && !$("fb-email").value && data.user.email) {
+            $("fb-email").value = data.user.email;
+          }
+        }
+      } catch {}
+    })();
+
+    const showAlert = (kind, text) => {
+      const okEl = $("alert-ok");
+      const errEl = $("alert-err");
+      okEl.classList.remove("show");
+      errEl.classList.remove("show");
+      const target = kind === "ok" ? okEl : errEl;
+      target.textContent = text;
+      target.classList.add("show");
+    };
+
+    $("feedback-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const message = ($("fb-message")?.value || "").trim();
+      if (message.length < 3) {
+        showAlert("err", "Please write a brief message (at least 3 characters) before sending.");
+        $("fb-message")?.focus();
+        return;
+      }
+
+      const btn = $("btn-submit");
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const res = await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: ($("fb-name")?.value || "").trim(),
+            email: ($("fb-email")?.value || "").trim(),
+            category: selectedCategory,
+            message,
+            page_url: document.referrer || window.location.href,
+            website: ($("fb-website")?.value || "").trim(),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showAlert("err", data.detail || "Could not send your message right now. Please try again.");
+        } else {
+          showAlert(
+            "ok",
+            "Thank you! We received your message and genuinely appreciate you taking the time to share it."
+          );
+          $("fb-message").value = "";
+          if (countEl) countEl.textContent = "0 / 5000";
+        }
+      } catch {
+        showAlert("err", "Network error while sending your message. Please try again.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Send Message →";
+      }
+    });
+  </script>
+</body>
+</html>

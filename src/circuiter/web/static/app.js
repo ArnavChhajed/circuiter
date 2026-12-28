@@ -316,13 +316,30 @@ async function loadOwnerAnalytics() {
   if (!box) return;
   box.innerHTML = `<p class="muted">Loading owner analytics...</p>`;
   try {
-    const [data, payData] = await Promise.all([
+    const [data, payData, fbData] = await Promise.all([
       apiFetch("/api/admin/analytics?limit=30"),
       apiFetch("/api/admin/billing/payments?limit=30").catch(() => ({ payments: [] })),
+      apiFetch("/api/admin/feedback?limit=30").catch(() => ({ messages: [], email_config: {} })),
     ]);
     const s = data.summary || {};
     const si = data.self_improve || {};
     const payments = payData.payments || [];
+    const feedbackMsgs = fbData.messages || [];
+    const fbRows = feedbackMsgs.length
+      ? feedbackMsgs
+          .map(
+            (m) => `
+          <tr>
+            <td><strong>${escapeHtml(m.name || "Anonymous")}</strong><div class="muted">${escapeHtml(m.email || "No email")}</div></td>
+            <td><span class="memory-tag">${escapeHtml(m.category || "feedback")}</span></td>
+            <td class="prompt-cell" title="${escapeHtml(m.message)}">${escapeHtml(m.message)}</td>
+            <td>${m.email_sent ? "Emailed" : "DB only"}</td>
+            <td><span class="memory-tag">${escapeHtml(m.status || "new")}</span></td>
+            <td class="muted">${escapeHtml((m.created_at || "").slice(0, 16).replace("T", " "))}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted">No feedback messages yet.</td></tr>`;
     const paymentRows = payments.length
       ? payments
           .map(
@@ -394,6 +411,27 @@ async function loadOwnerAnalytics() {
         <div class="kpi-card"><div class="kpi-label">Saved Chats</div><div class="kpi-value">${Number(s.total_chats || 0)}</div></div>
         <div class="kpi-card"><div class="kpi-label">Verified Rate</div><div class="kpi-value">${Number(s.verified_build_rate_pct || 0)}%</div></div>
         <div class="kpi-card"><div class="kpi-label">Self-Improve Traces</div><div class="kpi-value">${Number(si.verified_traces || 0)}</div></div>
+      </div>
+
+      <div class="analytics-section">
+        <h4>Database Exports (CSV)</h4>
+        <div class="topic-chips">
+          <a class="btn btn-xs btn-ghost" href="/api/admin/export/users?fmt=csv" download>Export Users CSV</a>
+          <a class="btn btn-xs btn-ghost" href="/api/admin/export/feedback?fmt=csv" download>Export Feedback CSV</a>
+          <a class="btn btn-xs btn-ghost" href="/api/admin/export/boards?fmt=csv" download>Export Boards CSV</a>
+          <a class="btn btn-xs btn-ghost" href="/api/admin/export/prompts?fmt=csv" download>Export Prompts CSV</a>
+          <a class="btn btn-xs btn-ghost" href="/api/admin/export/payments?fmt=csv" download>Export Payments CSV</a>
+        </div>
+      </div>
+
+      <div class="analytics-section">
+        <h4>Feedback &amp; Contact Inbox (${feedbackMsgs.length})</h4>
+        <div class="analytics-table-wrap">
+          <table class="analytics-table">
+            <thead><tr><th>From</th><th>Topic</th><th>Message</th><th>Email</th><th>Status</th><th>Date</th></tr></thead>
+            <tbody>${fbRows}</tbody>
+          </table>
+        </div>
       </div>
 
       <div class="analytics-section">
