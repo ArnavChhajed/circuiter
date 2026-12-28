@@ -920,31 +920,64 @@ def create_app(
     def _state_path(board_id: str, user_id: Optional[str] = None) -> Path:
         return _board_dir(board_id, user_id) / "state.json"
 
+    def _rehydrate_kicad_files(bdir: Path, state: dict[str, Any]) -> None:
+        """Regenerate KiCad project files (and routed copper when present) from persisted IR."""
+        ir_data = state.get("ir")
+        if not isinstance(ir_data, dict):
+            return
+        ir = CircuitIR.model_validate(ir_data)
+        generate_kicad_project(ir, bdir)
+        pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
+        rs = state.get("route_stats")
+        was_routed = isinstance(rs, dict) and (
+            int(rs.get("segments_added") or 0) > 0
+            or int(rs.get("nets_routed") or 0) > 0
+            or int(rs.get("vias_added") or 0) > 0
+        )
+        if was_routed and pcb_path.exists():
+            try:
+                autoroute_pcb(pcb_path)
+            except Exception:
+                # Never present an unrouted rehydrated PCB as passing the original routed DRC.
+                state["route_stats"] = None
+                state["drc"] = None
+
     def _load_state(board_id: str, user_id: Optional[str] = None) -> dict[str, Any]:
         uid = _active_user_id(user_id)
         owner = db.get_board_owner(board_id)
         if owner is not None and owner != uid:
             raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
         sp = _state_path(board_id, uid)
+        local_state: Optional[dict[str, Any]] = None
         if sp.exists():
-            return json.loads(sp.read_text(encoding="utf-8"))
+            try:
+                local_state = json.loads(sp.read_text(encoding="utf-8"))
+            except Exception:
+                local_state = None
         db_state = db.get_board(board_id, user_id=uid)
         if db_state is not None:
-            # Cloud-portable auto-rehydration: if the board exists in PostgreSQL/DB
-            # but local KiCad files are missing (e.g. after a container restart or on a new replica),
-            # regenerate the KiCad project from the persisted CircuitIR automatically.
+            bdir = _board_dir(board_id, uid)
+            ir_data = db_state.get("ir")
+            proj_name = ir_data.get("project_name") if isinstance(ir_data, dict) else None
+            pcb_exists = bool(proj_name and (bdir / f"{proj_name}.kicad_pcb").exists())
+            local_fresh = (
+                local_state is not None
+                and local_state.get("version") == db_state.get("version")
+                and local_state.get("updated_at") == db_state.get("updated_at")
+                and pcb_exists
+            )
+            if local_fresh:
+                return local_state  # type: ignore[return-value]
+            # DB is authoritative when local files are missing or stale (e.g. replica edit or restart).
             try:
-                bdir = _board_dir(board_id, uid)
                 bdir.mkdir(parents=True, exist_ok=True)
+                _rehydrate_kicad_files(bdir, db_state)
                 sp.write_text(json.dumps(db_state, indent=2) + "\n", encoding="utf-8")
-                ir_data = db_state.get("ir")
-                if isinstance(ir_data, dict):
-                    ir = CircuitIR.model_validate(ir_data)
-                    if not (bdir / f"{ir.project_name}.kicad_pcb").exists():
-                        generate_kicad_project(ir, bdir)
             except Exception:
                 pass
             return db_state
+        if local_state is not None:
+            return local_state
         raise HTTPException(status_code=404, detail=f"Board '{board_id}' not found.")
 
     def _save_state(board_id: str, state: dict[str, Any], user_id: Optional[str] = None) -> None:
@@ -2495,17 +2528,27 @@ def create_app(
             bdir = _board_dir(board_id)
             rev_dir = Path(pending["rev_dir"])
             new_ir = CircuitIR.model_validate(pending["ir"])
-            for fname in (
-                f"{new_ir.project_name}.kicad_pro",
-                f"{new_ir.project_name}.kicad_sch",
-                f"{new_ir.project_name}.kicad_pcb",
-                f"{new_ir.project_name}.circuiter.json",
-                "EXPLANATION.md",
-                "builder_code.py",
-            ):
-                src = rev_dir / fname
-                if src.exists():
-                    (bdir / fname).write_bytes(src.read_bytes())
+            staged_pcb = rev_dir / f"{new_ir.project_name}.kicad_pcb"
+            if staged_pcb.exists():
+                for fname in (
+                    f"{new_ir.project_name}.kicad_pro",
+                    f"{new_ir.project_name}.kicad_sch",
+                    f"{new_ir.project_name}.kicad_pcb",
+                    f"{new_ir.project_name}.circuiter.json",
+                    "EXPLANATION.md",
+                    "builder_code.py",
+                ):
+                    src = rev_dir / fname
+                    if src.exists():
+                        (bdir / fname).write_bytes(src.read_bytes())
+            else:
+                # Rehydrate staged files from persisted pending IR when rev_dir is absent (restart / replica).
+                bdir.mkdir(parents=True, exist_ok=True)
+                _rehydrate_kicad_files(bdir, pending)
+                if pending.get("explanation_md"):
+                    (bdir / "EXPLANATION.md").write_text(str(pending["explanation_md"]), encoding="utf-8")
+                if pending.get("builder_code"):
+                    (bdir / "builder_code.py").write_text(str(pending["builder_code"]), encoding="utf-8")
 
             pcb_path = bdir / f"{new_ir.project_name}.kicad_pcb"
             _refresh_fab(new_ir, pcb_path, bdir, allow_export=bool(pending.get("routed_cleanly")))
