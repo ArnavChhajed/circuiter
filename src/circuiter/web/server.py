@@ -1053,7 +1053,8 @@ def create_app(
     _rl_hits: dict[str, list[float]] = {}
 
     def _client_ip(request: Request) -> str:
-        trust_proxy = os.environ.get("CIRCUITER_TRUST_PROXY", "1").strip().lower() not in ("0", "false", "no")
+        # Only trust proxy forwarding headers when explicitly opted in behind a sanitizing reverse proxy.
+        trust_proxy = os.environ.get("CIRCUITER_TRUST_PROXY", "0").strip().lower() in ("1", "true", "yes")
         if trust_proxy:
             xff = (request.headers.get("x-forwarded-for") or "").strip()
             if xff:
