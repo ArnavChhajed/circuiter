@@ -1945,7 +1945,7 @@ class DatabaseStore:
                 "FROM boards ORDER BY updated_at DESC LIMIT ?"
             ),
             "prompts": (
-                "SELECT id, user_id, board_id, kind, provider, prompt_text, tags_json, success, "
+                "SELECT id, user_id, board_id, kind, provider, prompt, tags_json, succeeded, "
                 "erc_errors, drc_errors, created_at FROM prompt_events ORDER BY id DESC LIMIT ?"
             ),
             "payments": (
