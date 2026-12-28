@@ -950,6 +950,11 @@ def create_app(
                 state["route_stats"] = None
                 state["drc"] = None
         is_imported_pcb = state.get("provider") == "kicad_upload" and bool(state.get("has_uploaded_pcb", True))
+        fallback_marker = bdir / ".rehydrated_fallback"
+        if is_imported_pcb:
+            fallback_marker.write_text("1", encoding="utf-8")
+        else:
+            fallback_marker.unlink(missing_ok=True)
         # Never export rectangular-fallback Gerbers for recovered boards that originally had an uploaded .kicad_pcb.
         _refresh_fab(ir, pcb_path, bdir, allow_export=(routed_cleanly and not is_imported_pcb))
 
@@ -1058,6 +1063,7 @@ def create_app(
         ir = CircuitIR.model_validate(state["ir"])
         pcb_path = bdir / f"{ir.project_name}.kicad_pcb"
         artifacts = _find_board_artifacts(bdir, ir.project_name)
+        is_fallback_pcb = (bdir / ".rehydrated_fallback").exists() and state.get("provider") == "kicad_upload"
         return {
             "board_id": board_id,
             "created_at": state.get("created_at"),
@@ -1067,7 +1073,7 @@ def create_app(
             "ir": state["ir"],
             "pcb_geometry": extract_pcb_geometry(pcb_path, ir),
             "erc": state.get("erc"),
-            "drc": state.get("drc"),
+            "drc": None if is_fallback_pcb else state.get("drc"),
             "datasheet_report": state.get("datasheet_report"),
             "route_stats": state.get("route_stats"),
             "diff": state.get("diff"),
@@ -2875,6 +2881,7 @@ def create_app(
                 raise HTTPException(status_code=404, detail="PCB file not found for board.")
             rr = autoroute_pcb(pcb_path)
             drc_after = run_drc(pcb_path) if _kicad_available() else None
+            (bdir / ".rehydrated_fallback").unlink(missing_ok=True)
             _refresh_fab(ir, pcb_path, bdir, allow_export=(len(rr.unrouted_nets) == 0))
             state["route_stats"] = rr.model_dump()
             state["drc"] = _serialize_verif(drc_after)
