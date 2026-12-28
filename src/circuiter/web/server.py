@@ -950,7 +950,9 @@ def create_app(
                 state["route_stats"] = None
                 state["drc"] = None
         is_imported_pcb = state.get("provider") == "kicad_upload" and bool(state.get("has_uploaded_pcb", True))
-        # Never export rectangular-fallback Gerbers for recovered boards that originally had an uploaded .kicad_pcb.
+        if is_imported_pcb:
+            # A rectangular fallback cannot preserve uploaded outlines/cutouts; never claim original DRC or export Gerbers.
+            state["drc"] = None
         _refresh_fab(ir, pcb_path, bdir, allow_export=(routed_cleanly and not is_imported_pcb))
 
     def _load_state(board_id: str, user_id: Optional[str] = None) -> dict[str, Any]:
@@ -982,7 +984,7 @@ def create_app(
             # DB is authoritative when local files are missing or stale (e.g. replica edit or restart).
             # Only rebuild KiCad files when the PCB is missing or the live revision/IR changed;
             # if only route_stats changed on an imported PCB that exists locally, re-route in place
-            # so the uploaded board outline/cutouts are preserved.
+            # without publishing Gerbers or carrying over another replica's DRC report.
             ir_or_ver_stale = (
                 not pcb_exists
                 or local_state is None
@@ -1000,8 +1002,9 @@ def create_app(
                 elif route_stale and pcb_exists and isinstance(ir_data, dict) and proj_name:
                     ir_obj = CircuitIR.model_validate(ir_data)
                     pcb_path = bdir / f"{proj_name}.kicad_pcb"
-                    rr = autoroute_pcb(pcb_path)
-                    _refresh_fab(ir_obj, pcb_path, bdir, allow_export=(len(rr.unrouted_nets) == 0))
+                    autoroute_pcb(pcb_path)
+                    db_state["drc"] = None
+                    _refresh_fab(ir_obj, pcb_path, bdir, allow_export=False)
                 sp.write_text(json.dumps(db_state, indent=2) + "\n", encoding="utf-8")
             except Exception:
                 pass
