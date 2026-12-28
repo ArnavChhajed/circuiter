@@ -927,7 +927,7 @@ def create_app(
         return _board_dir(board_id, user_id) / "state.json"
 
     def _rehydrate_kicad_files(bdir: Path, state: dict[str, Any]) -> None:
-        """Regenerate KiCad project files (and routed copper when present) from persisted IR."""
+        """Regenerate KiCad project files, routed copper, and fab exports from persisted IR."""
         ir_data = state.get("ir")
         if not isinstance(ir_data, dict):
             return
@@ -940,13 +940,16 @@ def create_app(
             or int(rs.get("nets_routed") or 0) > 0
             or int(rs.get("vias_added") or 0) > 0
         )
+        routed_cleanly = False
         if was_routed and pcb_path.exists():
             try:
-                autoroute_pcb(pcb_path)
+                rr = autoroute_pcb(pcb_path)
+                routed_cleanly = len(rr.unrouted_nets) == 0
             except Exception:
                 # Never present an unrouted rehydrated PCB as passing the original routed DRC.
                 state["route_stats"] = None
                 state["drc"] = None
+        _refresh_fab(ir, pcb_path, bdir, allow_export=routed_cleanly)
 
     def _load_state(board_id: str, user_id: Optional[str] = None) -> dict[str, Any]:
         uid = _active_user_id(user_id)
@@ -975,9 +978,18 @@ def create_app(
             if local_fresh:
                 return local_state  # type: ignore[return-value]
             # DB is authoritative when local files are missing or stale (e.g. replica edit or restart).
+            # Only rebuild KiCad files when the PCB is missing or the live revision/IR changed
+            # (staging a pending_edit only updates metadata and must not overwrite imported copper).
+            files_stale = (
+                not pcb_exists
+                or local_state is None
+                or local_state.get("version") != db_state.get("version")
+                or local_state.get("ir") != db_state.get("ir")
+            )
             try:
                 bdir.mkdir(parents=True, exist_ok=True)
-                _rehydrate_kicad_files(bdir, db_state)
+                if files_stale:
+                    _rehydrate_kicad_files(bdir, db_state)
                 sp.write_text(json.dumps(db_state, indent=2) + "\n", encoding="utf-8")
             except Exception:
                 pass
