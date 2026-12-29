@@ -793,6 +793,8 @@ def route_pcb(
                         ):
                             if trace_occ[lyr][by_p][bx_p] == 0:
                                 trace_occ[lyr][by_p][bx_p] = nid
+                            if occ[lyr][by_p][bx_p] == 0:
+                                occ[lyr][by_p][bx_p] = nid
 
             # Connect exact start pad center to first grid point
             first_l, first_x, first_y = path[0]
