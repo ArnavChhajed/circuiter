@@ -488,7 +488,10 @@ def route_pcb(
 
     def _can_enter(layer: int, ix: int, iy: int, nid: int) -> bool:
         val = occ[layer][iy][ix]
-        return val == 0 or val == nid
+        if val != 0 and val != nid:
+            return False
+        tval = trace_occ[layer][iy][ix]
+        return tval == 0 or tval == nid
 
     def _can_via(ix: int, iy: int, nid: int) -> bool:
         if not (_can_enter(0, ix, iy, nid) and _can_enter(1, ix, iy, nid)):
@@ -793,8 +796,6 @@ def route_pcb(
                         ):
                             if trace_occ[lyr][by_p][bx_p] == 0:
                                 trace_occ[lyr][by_p][bx_p] = nid
-                            if occ[lyr][by_p][bx_p] == 0:
-                                occ[lyr][by_p][bx_p] = nid
 
             # Connect exact start pad center to first grid point
             first_l, first_x, first_y = path[0]
