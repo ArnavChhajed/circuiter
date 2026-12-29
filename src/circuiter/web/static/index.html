@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Circuiter Studio — AI Hardware Design Workspace</title>
+  <title>Circuiter Studio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -53,28 +53,32 @@
     </div>
 
     <div class="export-bar" id="export-bar">
-      <button class="btn btn-ghost btn-sm" id="btn-reroute" disabled title="Re-run 2-layer copper autorouter">Re-Route</button>
-      <div class="export-group">
-        <a class="btn btn-sm btn-emerald disabled" id="dl-gerbers" href="#" download>Gerbers</a>
-        <a class="btn btn-sm btn-ghost disabled" id="dl-bom" href="#" download>BOM</a>
-        <a class="btn btn-sm btn-ghost disabled" id="dl-cpl" href="#" download>CPL</a>
-        <a class="btn btn-sm btn-ghost disabled" id="dl-pcb" href="#" download>.kicad_pcb</a>
-        <a class="btn btn-sm btn-ghost disabled" id="dl-sch" href="#" download>.kicad_sch</a>
-      </div>
-      <a class="btn btn-sm btn-ghost" id="btn-billing" href="/pricing" title="Free trial quota &amp; pay-as-you-go credits">Pricing</a>
-      <a class="btn btn-sm btn-ghost" id="btn-contact" href="/contact" title="Send feedback, bug reports, or contact us">Feedback</a>
-      <button class="btn btn-sm btn-ghost" id="btn-memory" title="View &amp; edit your personal hardware memory">Memory <span class="badge-count" id="memory-count">0</span></button>
-      <button class="btn btn-sm btn-ghost" id="btn-settings" title="Chatbot &amp; Builder Settings (Theme, Provider &amp; Defaults)">
+      <button class="btn btn-ghost btn-sm" id="btn-reroute" disabled title="Re-run autorouter">Re-Route</button>
+      <details class="nav-dropdown" id="export-dropdown">
+        <summary class="btn btn-sm btn-emerald">Export &#9662;</summary>
+        <div class="dropdown-menu">
+          <a class="dropdown-item disabled" id="dl-gerbers" href="#" download>Gerbers (.zip)</a>
+          <a class="dropdown-item disabled" id="dl-bom" href="#" download>JLCPCB BOM (.csv)</a>
+          <a class="dropdown-item disabled" id="dl-cpl" href="#" download>JLCPCB CPL (.csv)</a>
+          <div class="dropdown-sep"></div>
+          <a class="dropdown-item disabled" id="dl-pcb" href="#" download>KiCad PCB (.kicad_pcb)</a>
+          <a class="dropdown-item disabled" id="dl-sch" href="#" download>KiCad Schematic (.kicad_sch)</a>
+        </div>
+      </details>
+      <a class="btn btn-sm btn-ghost" id="btn-billing" href="/pricing">Pricing</a>
+      <a class="btn btn-sm btn-ghost" id="btn-contact" href="/contact">Contact</a>
+      <button class="btn btn-sm btn-ghost" id="btn-memory" title="Saved preferences">Memory <span class="badge-count" id="memory-count">0</span></button>
+      <button class="btn btn-sm btn-ghost" id="btn-settings" title="Settings">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3"/>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
         </svg>
         Settings
       </button>
-      <button class="btn btn-sm btn-ghost hidden" id="btn-analytics" title="Owner Analytics &amp; Self-Improvement Dashboard">Analytics</button>
-      <button class="btn btn-sm btn-outline" id="btn-login" title="Log in to your Circuiter account">Log In</button>
-      <button class="btn btn-sm btn-primary" id="btn-signup" title="Create a free Circuiter account">Sign Up</button>
-      <button class="btn btn-sm btn-outline hidden" id="btn-account" title="Account settings, memory &amp; API keys">Account</button>
+      <button class="btn btn-sm btn-ghost hidden" id="btn-analytics">Analytics</button>
+      <button class="btn btn-sm btn-outline" id="btn-login">Log In</button>
+      <button class="btn btn-sm btn-primary" id="btn-signup">Sign Up</button>
+      <button class="btn btn-sm btn-outline hidden" id="btn-account">Account</button>
     </div>
   </header>
 
@@ -123,22 +127,22 @@
               <path d="M9 21h6"/>
             </svg>
           </div>
-          <h3>Hardware Design Copilot</h3>
-          <p>Tell me what you want to build. In <strong>Advisor</strong> mode, I'll ask about major engineering choices (power, MCU, sensors, mounting, JLCPCB cost) with clear recommendations before generating your schematic &amp; PCB.</p>
+          <h3>What are we building?</h3>
+          <p>Describe your circuit, or pick a starting board below. Use <strong>Advisor</strong> to talk through options or <strong>Build</strong> to generate right away.</p>
 
-          <div class="starter-label">Start from a curated blueprint</div>
+          <div class="starter-label">Examples</div>
           <div class="chip-group">
             <button class="starter-card" data-prompt="Design a USB-C powered ESP32-C3 temperature and humidity sensor board with BME280, red alert LED, and M3 mounting holes">
-              <div class="starter-title">ESP32-C3 Weather &amp; Alert Node</div>
-              <div class="starter-sub">USB-C &middot; BME280 I2C &middot; Red Alert LED &middot; M3 Holes</div>
+              <div class="starter-title">ESP32-C3 Weather Board</div>
+              <div class="starter-sub">USB-C &middot; BME280 &middot; Alert LED &middot; M3 Holes</div>
             </button>
             <button class="starter-card" data-prompt="Design a USB-C powered OLED display and Qwiic I2C controller board with ESP32-C3 and reset button">
-              <div class="starter-title">OLED + Qwiic Smart Controller</div>
-              <div class="starter-sub">ESP32-C3 &middot; SSD1306 OLED &middot; Qwiic Header &middot; Reset</div>
+              <div class="starter-title">OLED + Qwiic Controller</div>
+              <div class="starter-sub">ESP32-C3 &middot; OLED &middot; Qwiic &middot; Reset</div>
             </button>
             <button class="starter-card" data-prompt="Design a USB-C 5V to 3.3V regulated power breakout board with green status LED and mounting holes">
-              <div class="starter-title">USB-C 3.3V Power Breakout</div>
-              <div class="starter-sub">AMS1117-3.3 &middot; 4-Pin Output Header &middot; 100% Basic Parts</div>
+              <div class="starter-title">USB-C 3.3V Breakout</div>
+              <div class="starter-sub">3.3V LDO &middot; 4-Pin Header &middot; Status LED</div>
             </button>
           </div>
         </div>
@@ -189,20 +193,25 @@
         </div>
 
         <div class="layer-toggles" id="layer-toggles">
-          <select id="layer-preset" class="select-xs" title="Quick Layer Preset">
+          <select id="layer-preset" class="select-xs" title="Layer view">
             <option value="all">All Layers</option>
-            <option value="routing">Routing Focus</option>
-            <option value="placement">Placement Focus</option>
+            <option value="routing">Routing</option>
+            <option value="placement">Placement</option>
             <option value="top">Top (F.Cu)</option>
             <option value="bottom">Bottom (B.Cu)</option>
           </select>
-          <label class="layer-pill layer-fcu"><input type="checkbox" id="lyr-fcu" checked /> F.Cu</label>
-          <label class="layer-pill layer-bcu"><input type="checkbox" id="lyr-bcu" checked /> B.Cu</label>
-          <label class="layer-pill layer-pad"><input type="checkbox" id="lyr-pads" checked /> Pads</label>
-          <label class="layer-pill layer-pin"><input type="checkbox" id="lyr-pins" checked /> Pins</label>
-          <label class="layer-pill"><input type="checkbox" id="lyr-silk" checked /> Silk</label>
-          <button class="btn btn-xs btn-ghost" id="btn-measure" title="Measure exact mm distance between two points on the PCB">Measure</button>
-          <button class="btn btn-xs btn-ghost" id="btn-drag-parts" title="Drag footprints to reposition and auto re-route">Drag</button>
+          <details class="nav-dropdown" id="layers-dropdown">
+            <summary class="btn btn-xs btn-ghost">Layers &#9662;</summary>
+            <div class="dropdown-menu dropdown-layers">
+              <label class="layer-pill layer-fcu"><input type="checkbox" id="lyr-fcu" checked /> F.Cu (Top)</label>
+              <label class="layer-pill layer-bcu"><input type="checkbox" id="lyr-bcu" checked /> B.Cu (Bottom)</label>
+              <label class="layer-pill layer-pad"><input type="checkbox" id="lyr-pads" checked /> Pads</label>
+              <label class="layer-pill layer-pin"><input type="checkbox" id="lyr-pins" checked /> Pin Labels</label>
+              <label class="layer-pill"><input type="checkbox" id="lyr-silk" checked /> Silkscreen</label>
+            </div>
+          </details>
+          <button class="btn btn-xs btn-ghost" id="btn-measure" title="Measure distance (mm)">Measure</button>
+          <button class="btn btn-xs btn-ghost" id="btn-drag-parts" title="Drag parts to move">Drag</button>
         </div>
 
         <div class="layer-toggles hidden" id="controls-3d">
@@ -242,9 +251,8 @@
         <!-- Empty State -->
         <div class="canvas-overlay" id="canvas-empty">
           <div class="canvas-empty-card">
-            <div class="canvas-empty-badge">Ready to Design</div>
-            <div class="canvas-empty-title">Schematic &amp; PCB Canvas</div>
-            <div class="canvas-empty-sub">Chat with the Hardware Advisor on the left, pick a curated blueprint, or import a KiCad <code>.zip</code> project. Switch seamlessly between <strong>Schematic</strong>, <strong>PCB Layout</strong>, <strong>Split View</strong>, and <strong>3D</strong>.</div>
+            <div class="canvas-empty-title">No board loaded</div>
+            <div class="canvas-empty-sub">Describe a circuit on the left, pick an example, or import a KiCad <code>.zip</code>.</div>
           </div>
         </div>
 
@@ -283,7 +291,7 @@
       <div class="inspector-body">
         <div class="tab-pane active" id="tab-why">
           <div class="empty-inspector">
-            <p class="muted">Generate a board to read a plain-English walkthrough of every component, power rail, engineering trade-off, and datasheet check.</p>
+            <p class="muted">Build a board to see plain-English explanations for each part and connection.</p>
           </div>
         </div>
 
@@ -304,16 +312,16 @@
 
         <div class="tab-pane" id="tab-prefab">
           <div id="prefab-wrap">
-            <p class="muted">Generate a board to run the automated JLCPCB Pre-Fab Sign-Off Checklist (ERC, DRC, Datasheet checks, LCSC sourcing, voltage safety, and Gerber/BOM/CPL verification).</p>
+            <p class="muted">Build a board to run the pre-fab checklist (ERC, DRC, parts, and export files).</p>
           </div>
         </div>
 
         <div class="tab-pane" id="tab-diff">
-          <p class="muted">Edit your board to inspect a PR-style Hardware Diff (components added/changed, net updates, BOM cost delta, and electrical risk flags).</p>
+          <p class="muted">Edit your board to see added/changed parts, net changes, and cost difference.</p>
         </div>
 
         <div class="tab-pane" id="tab-history">
-          <p class="muted">Board snapshots appear here as you design, edit, or drag components. Restore any previous version with one click.</p>
+          <p class="muted">Saved versions appear here so you can restore an earlier board anytime.</p>
         </div>
 
         <div class="tab-pane" id="tab-code">
@@ -418,13 +426,13 @@
   <div class="modal-backdrop hidden" id="settings-modal">
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
-        <strong>Chatbot &amp; Builder Settings</strong>
+        <strong>Settings</strong>
         <button class="btn btn-xs btn-ghost" id="btn-close-settings">&times;</button>
       </div>
 
       <div class="settings-section">
-        <div class="settings-section-title">Workspace Theme</div>
-        <div class="theme-choice-grid" role="radiogroup" aria-label="Workspace theme">
+        <div class="settings-section-title">Theme</div>
+        <div class="theme-choice-grid" role="radiogroup" aria-label="Theme">
           <button type="button" class="theme-card" id="theme-choice-light" data-theme-choice="light" aria-pressed="true">
             <div class="theme-swatch theme-swatch-light">
               <div class="theme-swatch-bar"></div>
@@ -435,10 +443,9 @@
               </div>
             </div>
             <div class="theme-card-head">
-              <span class="theme-card-name">Warm Parchment</span>
-              <span class="theme-card-badge">Light &middot; Default</span>
+              <span class="theme-card-name">Light</span>
+              <span class="theme-card-badge">Default</span>
             </div>
-            <div class="theme-card-desc">Airy cream white &amp; warm espresso-brown human design across chatbot, schematic paper, and site.</div>
           </button>
 
           <button type="button" class="theme-card" id="theme-choice-dark" data-theme-choice="dark" aria-pressed="false">
@@ -451,24 +458,21 @@
               </div>
             </div>
             <div class="theme-card-head">
-              <span class="theme-card-name">Obsidian &amp; Gold</span>
-              <span class="theme-card-badge">Dark</span>
+              <span class="theme-card-name">Dark</span>
             </div>
-            <div class="theme-card-desc">Matte obsidian-black workspace with subtle ENIG-gold accents and dark blueprint schematic view.</div>
           </button>
         </div>
       </div>
 
       <div class="settings-section">
-        <div class="settings-section-title">Chatbot &amp; Builder Defaults</div>
+        <div class="settings-section-title">Defaults</div>
         <div class="settings-control-list">
           <div class="settings-row">
             <div class="settings-row-label">
-              <strong>AI Provider</strong>
-              <span>Model backend used by Hardware Advisor and Circuit Builder.</span>
+              <strong>Model</strong>
             </div>
             <select id="settings-provider" class="select-xs">
-              <option value="demo">Demo (Keyless)</option>
+              <option value="demo">Demo (Free)</option>
               <option value="auto">Auto (API Key)</option>
               <option value="anthropic">Claude</option>
               <option value="openai">OpenAI</option>
@@ -477,22 +481,19 @@
           </div>
           <label class="settings-row" style="cursor:pointer;">
             <div class="settings-row-label">
-              <strong>Auto-route 2-layer copper traces</strong>
-              <span>Run the built-in autorouter automatically on every new build and edit.</span>
+              <strong>Auto-route traces</strong>
             </div>
             <input type="checkbox" id="settings-opt-route" checked />
           </label>
           <label class="settings-row" style="cursor:pointer;">
             <div class="settings-row-label">
-              <strong>Stage hardware diff before applying edits</strong>
-              <span>Review added/changed parts and BOM delta with Accept/Reject before committing.</span>
+              <strong>Preview edits as diff</strong>
             </div>
             <input type="checkbox" id="settings-opt-stage" />
           </label>
           <label class="settings-row" style="cursor:pointer;">
             <div class="settings-row-label">
-              <strong>Log verified traces (opt-in)</strong>
-              <span>Save 0-ERC / 0-DRC builds to your local trace log for model fine-tuning.</span>
+              <strong>Save verified builds for training</strong>
             </div>
             <input type="checkbox" id="settings-opt-traces" />
           </label>

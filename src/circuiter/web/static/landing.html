@@ -753,20 +753,20 @@
               <path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5"/>
             </svg>
           </span>
-          <span>Circuiter Studio</span>
+          <span>Circuiter</span>
           <span class="brand-tag">KiCad 8</span>
         </a>
         <nav>
-          <a class="nav-link" href="#features">Capabilities</a>
-          <a class="nav-link" href="#demos">Blueprints</a>
-          <a class="nav-link" href="#mcp">MCP &amp; CLI</a>
+          <a class="nav-link" href="#features">Features</a>
+          <a class="nav-link" href="#demos">Examples</a>
+          <a class="nav-link" href="#mcp">CLI &amp; MCP</a>
           <a class="nav-link" href="/pricing">Pricing</a>
           <a class="nav-link" href="/contact">Contact</a>
           <div class="nav-actions">
-            <button type="button" class="btn btn-ghost" id="btn-theme-toggle" title="Switch between Warm Light and Obsidian &amp; Gold Dark themes">Dark</button>
+            <button type="button" class="btn btn-ghost" id="btn-theme-toggle" title="Switch theme">Dark</button>
             <a class="btn btn-ghost" id="nav-login" href="/studio?auth=login">Log In</a>
             <a class="btn btn-gold" id="nav-signup" href="/studio?auth=register">Sign Up</a>
-            <a class="btn btn-gold" id="nav-studio" href="/studio" style="display:none;">Launch Studio &rarr;</a>
+            <a class="btn btn-gold" id="nav-studio" href="/studio" style="display:none;">Open Studio &rarr;</a>
           </div>
         </nav>
       </header>
@@ -777,21 +777,21 @@
     <section class="hero">
       <div class="eyebrow">
         <span class="pulse-dot"></span>
-        KiCad 8 Verified &middot; ENIG-Ready Exports &middot; Plain-English Explanations
+        KiCad 8 &middot; JLCPCB Ready
       </div>
-      <h1>Words to <span class="gold-gradient">verified</span> KiCad PCBs.</h1>
+      <h1>Idea to <span class="gold-gradient">board</span> in seconds.</h1>
       <p class="lead">
-        Describe a circuit in plain English. Circuiter plans the architecture with you, sources real JLCPCB parts, generates deterministic KiCad 8 schematics and routed PCBs, and verifies 0 ERC &amp; 0 DRC before export.
+        Describe the circuit you want. Circuiter picks real parts, draws the schematic, routes the PCB, and runs KiCad ERC &amp; DRC before you download.
       </p>
 
       <form class="prompt-shell" id="hero-prompt-form">
         <input
           type="text"
           id="hero-prompt-input"
-          placeholder="e.g. USB-C ESP32-C3 weather board with BME280, OLED header, and M3 mounting holes..."
+          placeholder="USB-C ESP32-C3 sensor board with BME280 and M3 holes..."
           autocomplete="off"
         />
-        <button type="submit" class="btn btn-gold">Design Board &rarr;</button>
+        <button type="submit" class="btn btn-gold">Build Board &rarr;</button>
       </form>
       <div class="quick-prompts">
         <button type="button" class="quick-chip" data-prompt="Design a USB-C powered ESP32-C3 temperature sensor board with BME280 and red alert LED">ESP32-C3 + BME280 Sensor</button>
@@ -903,18 +903,17 @@
       </div>
 
       <div class="telemetry-strip">
-        <div class="t-item"><b>68+</b><span>KiCad-verified training &amp; RAG boards</span></div>
-        <div class="t-item"><b>0 / 0</b><span>ERC &amp; DRC errors verified via KiCad 8 CLI</span></div>
-        <div class="t-item"><b>40+</b><span>Datasheet-verified JLCPCB/LCSC parts</span></div>
-        <div class="t-item"><b>2 &amp; 4L</b><span>Copper pours, Gerbers, BOM &amp; CPL ready</span></div>
+        <div class="t-item"><b>90</b><span>Verified reference &amp; eval boards</span></div>
+        <div class="t-item"><b>0 / 0</b><span>ERC &amp; DRC errors checked in KiCad 8</span></div>
+        <div class="t-item"><b>40+</b><span>Verified JLCPCB / LCSC parts</span></div>
+        <div class="t-item"><b>2 &amp; 4L</b><span>Gerbers, BOM &amp; CPL ready to order</span></div>
       </div>
     </section>
 
     <section id="features">
       <div class="sec-head">
-        <div class="sec-kicker">Precision Engineering</div>
-        <h2>Everything from idea to fab files, in one workspace.</h2>
-        <p class="sub">Built like a modern code IDE for hardware — deterministic Python IR under the hood, plain-English explanations on top.</p>
+        <h2>Everything you need to go from idea to fab.</h2>
+        <p class="sub">Real KiCad files, clear explanations for every part, and checks before you order.</p>
       </div>
 
       <div class="bento">
@@ -922,12 +921,12 @@
           <div class="b-icon">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a7 7 0 0 1 7 7c0 2.6-1.4 4.8-3.5 6L15 18H9l-.5-3C6.4 13.8 5 11.6 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg>
           </div>
-          <h3>Hardware Advisor Copilot &amp; Plain-English Why Panel</h3>
-          <p>Before routing a single trace, the Advisor asks about major engineering trade-offs — power rail, MCU, sensor bus, mounting holes, and JLCPCB Basic part cost — and explains every component choice in simple terms.</p>
+          <h3>Hardware Advisor &amp; Why Panel</h3>
+          <p>Talk through power, MCU, sensors, and cost before building. Every part choice is explained in simple terms.</p>
           <div class="b-meta">
-            <span class="b-tag">Guided Trade-offs</span>
+            <span class="b-tag">Trade-offs</span>
             <span class="b-tag">Board Reviews</span>
-            <span class="b-tag">Plain-English BOM</span>
+            <span class="b-tag">Simple BOM</span>
           </div>
         </div>
 
@@ -935,12 +934,12 @@
           <div class="b-icon">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="18" rx="1.5"/><rect x="13" y="3" width="8" height="18" rx="1.5"/></svg>
           </div>
-          <h3>Schematic + PCB + 3D Split View</h3>
-          <p>Switch cleanly between IEEE/IEC schematics, photorealistic 2-layer PCB artwork with pin labels, live side-by-side Split View with cross-probing, mm ruler, and 3D inspection.</p>
+          <h3>Schematic, PCB &amp; 3D Views</h3>
+          <p>Inspect schematic and PCB side by side, click any pin or net to highlight it, measure in mm, or drag parts to re-route.</p>
           <div class="b-meta">
-            <span class="b-tag">Cross-Probing</span>
-            <span class="b-tag">Quick Find &#8984;K</span>
-            <span class="b-tag">Drag Reposition</span>
+            <span class="b-tag">Split View</span>
+            <span class="b-tag">Find &#8984;K</span>
+            <span class="b-tag">Drag Parts</span>
           </div>
         </div>
 
@@ -948,82 +947,80 @@
           <div class="b-icon">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg>
           </div>
-          <h3>Real KiCad 8 Auto-Fix Loop</h3>
-          <p>Every generated board runs through real <code>kicad-cli</code> ERC, DRC, and datasheet sanity checks — automatically repairing pinout or clearance errors before you ever see the export.</p>
+          <h3>KiCad 8 ERC &amp; DRC Checks</h3>
+          <p>Every board runs through real <code>kicad-cli</code> checks and fixes pin or clearance issues automatically.</p>
         </div>
 
         <div class="bento-card span-4">
           <div class="b-icon">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M9 10h6M9 14h6"/></svg>
           </div>
-          <h3>JLCPCB Cost &amp; Pre-Fab Sign-Off</h3>
-          <p>Instant BOM + Basic/Extended feeder fee breakdown, pre-manufacturing checklist, and one-click Gerbers ZIP, JLCPCB BOM CSV, CPL CSV, and native KiCad files.</p>
+          <h3>JLCPCB Cost &amp; Exports</h3>
+          <p>See part and assembly cost up front, run the pre-fab checklist, and download Gerbers, BOM, CPL, and KiCad files.</p>
         </div>
 
         <div class="bento-card span-4">
           <div class="b-icon">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="4"/></svg>
           </div>
-          <h3>Saved Chats, Memory &amp; Self-Improvement</h3>
-          <p>Sign in with Google or email to keep private saved chats, editable hardware memory (preferred MCU, power rail, holes), and opt-in verified trace learning.</p>
+          <h3>Saved Chats &amp; Preferences</h3>
+          <p>Sign in to keep your chats, boards, and default preferences (like preferred MCU, voltage, and mounting holes).</p>
         </div>
       </div>
     </section>
 
     <section>
       <div class="sec-head">
-        <div class="sec-kicker">Workflow</div>
-        <h2>From prompt to JLCPCB cart in three steps.</h2>
+        <h2>How it works</h2>
       </div>
       <div class="steps">
         <div class="step-card">
-          <div class="step-num">01 &middot; DESCRIBE</div>
-          <h3>Chat your requirements</h3>
-          <p>Describe the circuit or upload an existing KiCad <code>.zip</code>. Your saved hardware preferences apply automatically unless overridden.</p>
+          <div class="step-num">01</div>
+          <h3>Describe your board</h3>
+          <p>Type what you want to build or upload a KiCad <code>.zip</code> project to edit.</p>
         </div>
         <div class="step-card">
-          <div class="step-num">02 &middot; VERIFY</div>
-          <h3>Inspect diffs, schematic &amp; PCB</h3>
-          <p>Review PR-style hardware diffs, cross-probe nets between schematic and PCB, and confirm 0 ERC / 0 DRC against real KiCad 8.</p>
+          <div class="step-num">02</div>
+          <h3>Review schematic &amp; PCB</h3>
+          <p>Check the layout, diffs, and part explanations. Confirm 0 ERC and 0 DRC.</p>
         </div>
         <div class="step-card">
-          <div class="step-num">03 &middot; MANUFACTURE</div>
-          <h3>Download production files</h3>
-          <p>Pass the automated Pre-Fab checklist, review JLCPCB assembly cost, and export Gerbers, BOM, and CPL in one click.</p>
+          <div class="step-num">03</div>
+          <h3>Download and order</h3>
+          <p>Export Gerbers, BOM, and CPL in one click and upload straight to JLCPCB.</p>
         </div>
       </div>
     </section>
 
     <section id="demos">
       <div class="sec-head">
-        <div class="sec-kicker">Interactive Blueprints</div>
-        <h2>Try a verified board in one click.</h2>
-        <p class="sub">Works keyless in Demo mode or with Claude, OpenAI, Gemini, or your fine-tuned local QLoRA model.</p>
+        <h2>Try an example</h2>
+        <p class="sub">Open any board in Studio — works free in Demo mode or with your own API key.</p>
       </div>
       <div class="demos-grid">
         <a class="demo-card" href="/studio?prompt=Design+a+USB-C+powered+ESP32-C3+temperature+sensor+board+with+BME280+and+red+alert+LED">
           <div>
-            <div class="demo-kicker">IoT Sensor &middot; 2-Layer</div>
-            <h3>ESP32-C3 Temperature Alert Board</h3>
-            <p>USB-C 5V input with CC resistors, AMS1117-3.3 LDO, BME280 I2C sensor with pull-ups, and GPIO-driven alert LED.</p>
+            <div class="demo-kicker">Sensor &middot; 2-Layer</div>
+            <h3>ESP32-C3 Weather Board</h3>
+            <p>USB-C 5V, 3.3V regulator, BME280 sensor, I2C pull-ups, and alert LED.</p>
           </div>
           <div class="demo-cta"><span>Open in Studio</span><span>&rarr;</span></div>
         </a>
 
         <a class="demo-card" href="/studio?prompt=Design+a+USB-C+powered+OLED+display+and+Qwiic+I2C+controller+board+with+ESP32-C3+and+reset+button">
           <div>
-            <div class="demo-kicker">Display &amp; Qwiic &middot; 2-Layer</div>
-            <h3>ESP32-C3 OLED + Qwiic Hub</h3>
-            <p>SSD1306 OLED header, JST-SH Qwiic I2C expansion port, tactile reset switch, and decoupling capacitors placed automatically.</p>
+            <div class="demo-kicker">Display &middot; 2-Layer</div>
+            <h3>ESP32-C3 OLED + Qwiic</h3>
+            <p>SSD1306 OLED header, Qwiic I2C port, reset button, and decoupling caps.</p>
           </div>
           <div class="demo-cta"><span>Open in Studio</span><span>&rarr;</span></div>
         </a>
 
         <a class="demo-card" href="/studio?prompt=Design+a+USB-C+5V+to+3.3V+regulated+power+breakout+board+with+green+status+LED+and+mounting+holes">
           <div>
-            <div class="demo-kicker">Power Utility &middot; 2-Layer</div>
-            <h3>USB-C 5V &rarr; 3.3V Power Breakout</h3>
-            <p>Compact regulated 3.3V breadboard power module with 4-pin output header, status LED, and M3 corner mounting holes.</p>
+            <div class="demo-kicker">Power &middot; 2-Layer</div>
+            <h3>USB-C 3.3V Breakout</h3>
+            <p>5V to 3.3V regulator, 4-pin header, status LED, and M3 mounting holes.</p>
           </div>
           <div class="demo-cta"><span>Open in Studio</span><span>&rarr;</span></div>
         </a>
@@ -1032,9 +1029,8 @@
 
     <section id="mcp">
       <div class="sec-head">
-        <div class="sec-kicker">Developer &amp; Agent Native</div>
-        <h2>Use from Studio, CLI, or any MCP client.</h2>
-        <p class="sub">Connect Claude Desktop, Cursor, or Windsurf directly to Circuiter's verified KiCad 8 toolchain.</p>
+        <h2>Use from Studio, CLI, or MCP.</h2>
+        <p class="sub">Works in the browser, your terminal, or inside Claude Desktop and Cursor.</p>
       </div>
       <div class="code-grid">
         <div class="code-panel">
@@ -1061,13 +1057,13 @@ Authorization: Bearer <span class="c-gold">circ_...</span></pre>
 
     <div class="safety">
       <div>
-        <strong>Low-Voltage Safety Boundary (&le;24V DC):</strong> Circuiter is purpose-built for safe low-voltage DC electronics (USB 5V, 3.3V logic, 12V–24V DC actuators &amp; sensors). Mains AC, high-voltage power electronics, bare Li-ion BMS, and safety-critical medical/automotive hardware are intentionally blocked.
+        <strong>Low-voltage only (&le;24V DC):</strong> Built for USB 5V, 3.3V logic, and 12V–24V DC boards. Mains AC, high voltage, and safety-critical hardware are blocked.
       </div>
     </div>
 
     <footer>
-      <span>Circuiter Studio &mdash; AI-Native KiCad PCB Design Engine</span>
-      <span><a href="/studio">Open Studio</a> &middot; <a href="/studio?auth=login">Log In</a> &middot; <a href="/api/health">API Health</a></span>
+      <span>Circuiter</span>
+      <span><a href="/studio">Studio</a> &middot; <a href="/pricing">Pricing</a> &middot; <a href="/contact">Contact</a> &middot; <a href="/api/health">Status</a></span>
     </footer>
   </div>
 

@@ -2736,6 +2736,14 @@ function initThemeAndSettings() {
   });
 
   applyTheme(getActiveTheme(), { persist: false });
+
+  document.addEventListener("click", (e) => {
+    document.querySelectorAll("details.nav-dropdown[open]").forEach((dd) => {
+      if (!dd.contains(e.target) || e.target.closest(".dropdown-item")) {
+        dd.removeAttribute("open");
+      }
+    });
+  });
 }
 
 init();
