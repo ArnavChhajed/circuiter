@@ -44,6 +44,10 @@ class RouteResult(BaseModel):
     signal_track_width_mm: float = 0.25
     power_track_width_mm: float = 0.40
     freerouting_available: bool = False
+    chamfers_applied: int = 0
+    diagonal_segments: int = 0
+    emi_keepout_cells: int = 0
+    routing_style: str = "octilinear_45deg"
 
 
 _POWER_NET_RE = re.compile(
@@ -51,10 +55,30 @@ _POWER_NET_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SWITCHING_NET_RE = re.compile(
+    r"^(?:SW|LX|PH|SWITCH|BOOT|BST|VBST|SW_NODE)(?:[_0-9A-Z]*)$",
+    re.IGNORECASE,
+)
+
+_SENSITIVE_NET_RE = re.compile(
+    r"(?:^|_)(?:FB|VFB|VSENSE|FEEDBACK|ADJ|COMP|I2C|SDA|SCL|SPI|MISO|MOSI|SCK|USB|D_P|D_N|CAN|RS485|ADC|AIN|ANALOG|XTAL|OSC|CLK|UART|TX|RX|SWD)(?:$|_|[0-9])",
+    re.IGNORECASE,
+)
+
 
 def is_power_net_name(net_name: str) -> bool:
     """Return True when a net name represents a power or ground rail needing wider copper."""
     return bool(_POWER_NET_RE.match(net_name.strip()))
+
+
+def is_switching_net_name(net_name: str) -> bool:
+    """Return True when a net is a high-dv/dt switching node (SW, LX, PH, BOOT)."""
+    return bool(_SWITCHING_NET_RE.match(net_name.strip()))
+
+
+def is_sensitive_net_name(net_name: str) -> bool:
+    """Return True when a net is EMI-sensitive (feedback, analog, I2C, SPI, USB, clock)."""
+    return bool(_SENSITIVE_NET_RE.search(net_name.strip()))
 
 
 def find_freerouting() -> Optional[list[str]]:
@@ -391,13 +415,65 @@ def route_pcb(
             nets_to_pads.setdefault(pad.net_id, []).append(pad)
 
     power_net_ids: set[int] = set()
+    switching_net_ids: set[int] = set()
     explicit_power = {n.strip().upper() for n in (power_nets or set())}
     for nid_, nname in net_names.items():
         if nid_ > 0 and (nname.strip().upper() in explicit_power or is_power_net_name(nname)):
             power_net_ids.add(nid_)
+        if nid_ > 0 and is_switching_net_name(nname):
+            switching_net_ids.add(nid_)
+
+    # Build magnetic EMI keepout penalty map around inductors (L*) and switching-node pads (SW/LX/PH/BOOT)
+    # Magnetic flux from buck/boost inductors penetrates both F.Cu and B.Cu, so sensitive feedback/signal
+    # traces receive a strong routing cost penalty inside this zone.
+    emi_penalty: list[list[float]] = [[0.0] * nx for _ in range(ny)]
+    inductor_pads: dict[str, list[_PadTarget]] = {}
+    inductor_net_ids: set[int] = set()
+    for pad in pads:
+        if pad.ref.upper().startswith("L"):
+            inductor_pads.setdefault(pad.ref, []).append(pad)
+            if pad.net_id > 0:
+                inductor_net_ids.add(pad.net_id)
+
+    emi_keepout_cells = 0
+    for _lref, lpads in inductor_pads.items():
+        lx0 = min(p.x_mm - p.w_mm / 2.0 for p in lpads) - 1.5
+        lx1 = max(p.x_mm + p.w_mm / 2.0 for p in lpads) + 1.5
+        ly0 = min(p.y_mm - p.h_mm / 2.0 for p in lpads) - 1.5
+        ly1 = max(p.y_mm + p.h_mm / 2.0 for p in lpads) + 1.5
+        ix0, iy0 = to_grid(lx0, ly0)
+        ix1, iy1 = to_grid(lx1, ly1)
+        for iy in range(iy0, iy1 + 1):
+            for ix in range(ix0, ix1 + 1):
+                if emi_penalty[iy][ix] == 0.0:
+                    emi_keepout_cells += 1
+                emi_penalty[iy][ix] = max(emi_penalty[iy][ix], 14.0)
+
+    for pad in pads:
+        if pad.net_id in switching_net_ids:
+            ix0, iy0 = to_grid(pad.x_mm - pad.w_mm / 2.0 - 1.0, pad.y_mm - pad.h_mm / 2.0 - 1.0)
+            ix1, iy1 = to_grid(pad.x_mm + pad.w_mm / 2.0 + 1.0, pad.y_mm + pad.h_mm / 2.0 + 1.0)
+            for iy in range(iy0, iy1 + 1):
+                for ix in range(ix0, ix1 + 1):
+                    if emi_penalty[iy][ix] == 0.0:
+                        emi_keepout_cells += 1
+                    emi_penalty[iy][ix] = max(emi_penalty[iy][ix], 10.0)
 
     def _width_for_net(nid_: int) -> float:
-        return power_track_width_mm if nid_ in power_net_ids else track_width_mm
+        if nid_ in power_net_ids or nid_ in switching_net_ids:
+            return power_track_width_mm
+        return track_width_mm
+
+    def _emi_weight_for_net(nid_: int) -> float:
+        """Inductor's own switching/power/GND nets must enter the inductor; all other nets avoid EMI zone."""
+        if nid_ in switching_net_ids or nid_ in inductor_net_ids:
+            return 0.0
+        nname = net_names.get(nid_, "")
+        if is_sensitive_net_name(nname):
+            return 1.5
+        if nid_ in power_net_ids:
+            return 0.15
+        return 1.0
 
     # Sort nets: route shorter signal nets first, larger power/GND nets last
     routable_nets = sorted(
@@ -465,12 +541,31 @@ def route_pcb(
                     offsets.append((ddx, ddy))
         return offsets
 
+    _DIAG_STEP = math.sqrt(2.0)
+    _OCTILE_K = _DIAG_STEP - 1.0
+    _DIRS_8 = (
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    )
+
+    def _octile_h(ax: int, ay: int, bx: int, by: int) -> float:
+        adx = abs(bx - ax)
+        ady = abs(by - ay)
+        return max(adx, ady) + _OCTILE_K * min(adx, ady)
+
     def _astar(
         start_pad: _PadTarget,
         end_pad: _PadTarget,
         nid: int,
         *,
         clearance_offsets: list[tuple[int, int]] = (),  # type: ignore[assignment]
+        emi_weight: float = 0.0,
     ) -> Optional[list[tuple[int, int, int]]]:
         start_cells = _pad_entry_cells(start_pad, nid)
         goal_cells = set(_pad_entry_cells(end_pad, nid))
@@ -495,11 +590,11 @@ def route_pcb(
         for sl, sx, sy in start_cells:
             node = (sl, sx, sy)
             g_cost[node] = 0.0
-            h = abs(ex - sx) + abs(ey - sy)
+            h = _octile_h(sx, sy, ex, ey)
             heapq.heappush(pq, (h, 0.0, sl, sx, sy))
 
         expansions = 0
-        max_expansions = nx * ny * 3
+        max_expansions = nx * ny * 4
 
         while pq and expansions < max_expansions:
             _, g, layer, ix, iy = heapq.heappop(pq)
@@ -517,14 +612,43 @@ def route_pcb(
                 continue
             expansions += 1
 
-            # 4-directional planar moves (F.Cu prefers horizontal, B.Cu prefers vertical)
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            prev_node = parent.get((layer, ix, iy))
+            prev_move = (
+                (ix - prev_node[1], iy - prev_node[2])
+                if prev_node is not None and prev_node[0] == layer
+                else None
+            )
+
+            # 8-directional octilinear moves (0°, 45°, 90° — simpler, shorter, chamfered traces)
+            for dx, dy in _DIRS_8:
                 nx_, ny_ = ix + dx, iy + dy
                 if not (0 <= nx_ < nx and 0 <= ny_ < ny):
                     continue
                 if not _can_enter(layer, nx_, ny_, nid) or not _has_wide_clearance(layer, nx_, ny_):
                     continue
-                step = 1.0 if ((layer == 0 and dy == 0) or (layer == 1 and dx == 0)) else 1.3
+                is_diag = dx != 0 and dy != 0
+                if is_diag:
+                    # Both adjacent orthogonal corners must also be clear so 45° diagonals never clip pads/traces
+                    if (
+                        not _can_enter(layer, ix + dx, iy, nid)
+                        or not _can_enter(layer, ix, iy + dy, nid)
+                        or not _has_wide_clearance(layer, ix + dx, iy)
+                        or not _has_wide_clearance(layer, ix, iy + dy)
+                    ):
+                        continue
+                    step = 1.65
+                else:
+                    step = 1.0 if ((layer == 0 and dy == 0) or (layer == 1 and dx == 0)) else 1.30
+
+                # Gentle turn penalty keeps traces straight & simple (45° bends cheaper than 90°)
+                if prev_move is not None and (dx, dy) != prev_move:
+                    dot = prev_move[0] * dx + prev_move[1] * dy
+                    step += 0.28 if dot <= 0 else 0.08
+
+                # Magnetic EMI keepout penalty around inductors & switching nodes
+                if emi_weight > 0.0 and emi_penalty[ny_][nx_] > 0.0 and (layer, nx_, ny_) not in goal_cells:
+                    step += emi_weight * emi_penalty[ny_][nx_]
+
                 # Slightly reward tapping into existing copper of the same net
                 if occ[layer][ny_][nx_] == nid:
                     step *= 0.85
@@ -533,7 +657,7 @@ def route_pcb(
                 if ng < g_cost.get(nxt, float("inf")):
                     g_cost[nxt] = ng
                     parent[nxt] = (layer, ix, iy)
-                    h = abs(ex - nx_) + abs(ey - ny_)
+                    h = _octile_h(nx_, ny_, ex, ey)
                     heapq.heappush(pq, (ng + h, ng, layer, nx_, ny_))
 
             # Layer transition via through-hole via
@@ -544,10 +668,59 @@ def route_pcb(
                 if ng < g_cost.get(nxt, float("inf")):
                     g_cost[nxt] = ng
                     parent[nxt] = (layer, ix, iy)
-                    h = abs(ex - ix) + abs(ey - iy)
+                    h = _octile_h(ix, iy, ex, ey)
                     heapq.heappush(pq, (ng + h, ng, other_layer, ix, iy))
 
         return None
+
+    chamfers_applied = 0
+
+    def _chamfer_90deg_corners(
+        path: list[tuple[int, int, int]],
+        nid: int,
+        clearance_offsets: list[tuple[int, int]],
+    ) -> list[tuple[int, int, int]]:
+        """Replace sharp 90° orthogonal bends with clean 45° 1-cell miters when copper is clear."""
+        nonlocal chamfers_applied
+        if len(path) < 3:
+            return path
+        out_path: list[tuple[int, int, int]] = [path[0]]
+        i = 1
+        while i < len(path) - 1:
+            p_prev = out_path[-1]
+            p_cur = path[i]
+            p_next = path[i + 1]
+            if p_prev[0] == p_cur[0] == p_next[0]:
+                dx1, dy1 = p_cur[1] - p_prev[1], p_cur[2] - p_prev[2]
+                dx2, dy2 = p_next[1] - p_cur[1], p_next[2] - p_cur[2]
+                # Orthogonal 90° turn (one horizontal, one vertical, unit grid steps)
+                if (
+                    abs(dx1) + abs(dy1) == 1
+                    and abs(dx2) + abs(dy2) == 1
+                    and (dx1 * dx2 + dy1 * dy2) == 0
+                ):
+                    lyr = p_cur[0]
+                    # The 45° shortcut goes directly from p_prev -> p_next, skipping p_cur.
+                    # Check the opposite corner cell (p_prev + d2) is also clear for diagonal DRC safety.
+                    opp_x, opp_y = p_prev[1] + dx2, p_prev[2] + dy2
+                    opp_ok = (
+                        0 <= opp_x < nx
+                        and 0 <= opp_y < ny
+                        and _can_enter(lyr, opp_x, opp_y, nid)
+                        and all(
+                            trace_occ[lyr][opp_y + ddy][opp_x + ddx] in {0, nid}
+                            for ddx, ddy in clearance_offsets
+                            if 0 <= opp_x + ddx < nx and 0 <= opp_y + ddy < ny
+                        )
+                    )
+                    if opp_ok:
+                        chamfers_applied += 1
+                        i += 1
+                        continue
+            out_path.append(p_cur)
+            i += 1
+        out_path.append(path[-1])
+        return out_path
 
     nets_routed = 0
     connections_total = 0
@@ -583,21 +756,23 @@ def route_pcb(
                 connections_routed += 1
                 continue
             desired_w = _width_for_net(nid)
+            emi_w = _emi_weight_for_net(nid)
             halo_offsets = _halo_offsets(desired_w)
-            path = _astar(pa, pb, nid, clearance_offsets=halo_offsets)
+            path = _astar(pa, pb, nid, clearance_offsets=halo_offsets, emi_weight=emi_w)
             seg_w = desired_w
             if path is None and desired_w > track_width_mm:
                 # Neck down to signal width if a congested pin escape cannot fit wide power copper
                 seg_w = track_width_mm
                 halo_offsets = _halo_offsets(seg_w)
-                path = _astar(pa, pb, nid, clearance_offsets=halo_offsets)
+                path = _astar(pa, pb, nid, clearance_offsets=halo_offsets, emi_weight=emi_w)
             if path is None:
                 net_all_ok = False
                 continue
             connections_routed += 1
+            path = _chamfer_90deg_corners(path, nid, halo_offsets)
 
-            # Mark path cells as occupied by this net (and record routed trace cells)
-            for lyr, ix, iy in path:
+            # Mark path cells (plus diagonal corner bridge cells without double-halo bloat)
+            for idx_p, (lyr, ix, iy) in enumerate(path):
                 if occ[lyr][iy][ix] == 0:
                     occ[lyr][iy][ix] = nid
                 if trace_occ[lyr][iy][ix] == 0:
@@ -608,6 +783,16 @@ def route_pcb(
                         trace_occ[lyr][ny_p][nx_p] = nid
                         if occ[lyr][ny_p][nx_p] == 0:
                             occ[lyr][ny_p][nx_p] = nid
+                if idx_p > 0 and path[idx_p - 1][0] == lyr:
+                    ddx_p = ix - path[idx_p - 1][1]
+                    ddy_p = iy - path[idx_p - 1][2]
+                    if ddx_p != 0 and ddy_p != 0:
+                        for bx_p, by_p in (
+                            (path[idx_p - 1][1] + ddx_p, path[idx_p - 1][2]),
+                            (path[idx_p - 1][1], path[idx_p - 1][2] + ddy_p),
+                        ):
+                            if trace_occ[lyr][by_p][bx_p] == 0:
+                                trace_occ[lyr][by_p][bx_p] = nid
 
             # Connect exact start pad center to first grid point
             first_l, first_x, first_y = path[0]
@@ -674,6 +859,10 @@ def route_pcb(
         1 for nid, _ in routable_nets if nid in power_net_ids and net_names.get(nid, f"net_{nid}") not in unrouted_nets
     )
 
+    diagonal_segments = sum(
+        1 for x1, y1, x2, y2, _l, _n, _w in segments if abs(x2 - x1) > 1e-3 and abs(y2 - y1) > 1e-3
+    )
+
     if not segments and not vias:
         if dst_path != src_path:
             dst_path.write_text(src_path.read_text(encoding="utf-8"), encoding="utf-8")
@@ -691,6 +880,10 @@ def route_pcb(
             signal_track_width_mm=track_width_mm,
             power_track_width_mm=power_track_width_mm,
             freerouting_available=fr_avail,
+            chamfers_applied=chamfers_applied,
+            diagonal_segments=diagonal_segments,
+            emi_keepout_cells=emi_keepout_cells,
+            routing_style="octilinear_45deg",
         )
 
     # Append routed segments and vias before the final closing ')' of the .kicad_pcb file
@@ -734,6 +927,10 @@ def route_pcb(
         signal_track_width_mm=track_width_mm,
         power_track_width_mm=power_track_width_mm,
         freerouting_available=fr_avail,
+        chamfers_applied=chamfers_applied,
+        diagonal_segments=diagonal_segments,
+        emi_keepout_cells=emi_keepout_cells,
+        routing_style="octilinear_45deg",
     )
 
 

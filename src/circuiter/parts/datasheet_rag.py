@@ -141,15 +141,48 @@ _CURATED_CARDS: dict[str, dict[str, object]] = {
         "operating_voltage": "VIN 4.5V – 24V (Circuiter 24V safety cap); VOUT adjustable 0.8V – 20V up to 3A",
         "abs_max_voltage": "28V absolute max on VIN (Circuiter caps boards at 24V DC)",
         "key_specs": [
-            "High-efficiency synchronous step-down buck converter up to 1.5MHz switching",
+            "High-efficiency step-down buck converter up to 1.5MHz switching (MPS EV1584-J-00A reference)",
             "Ideal for 12V or 24V DC barrel jack inputs where an LDO would overheat",
+            "Feedback reference VFB = 0.8V: VOUT = 0.8V * (1 + R_FB1 / R_FB2)",
         ],
         "required_externals": [
-            "Shielded power inductor (e.g. 4.7uH 2A) on SW pin + feedback resistor divider to FB (0.8V ref)",
-            "100nF bootstrap cap between BST and SW + SS14/SS34 Schottky catch diode",
+            "Shielded power inductor (e.g. 4.7uH 2A) tightly next to SW pin + feedback divider to FB (0.8V ref)",
+            "100nF bootstrap cap between BST and SW + SS14/SS34 Schottky catch diode + 22uF input/output ceramic caps",
+            "Solid B.Cu GND copper pour underneath the power stage to shield magnetic fields and minimize return impedance",
         ],
         "design_gotchas": [
-            "Keep the SW node copper loop as short and compact as possible to minimize EMI.",
+            "Pack C_IN, L1, D1, C_BST, and C_OUT tightly next to U1 to minimize the high-di/dt switching hot-loop area.",
+            "Place feedback resistors R_FB1/R_FB2 on the quiet side of U1 away from inductor L1 magnetic flux.",
+            "Route with 45-degree chamfered traces and never route FB, I2C, or analog signals under L1 or SW.",
+        ],
+    },
+    "tps62203_3v3": {
+        "operating_voltage": "VIN 2.5V – 6.0V (fixed 3.3V VOUT up to 300mA, >92% efficiency)",
+        "abs_max_voltage": "7.0V absolute max on VIN (do not use on 9V/12V inputs)",
+        "key_specs": [
+            "1MHz synchronous step-down buck converter in SOT-23-5 (TI SLVU078 TPS62203EVM reference)",
+            "No external catch diode or feedback divider required (internal 3.3V FB connects directly to VOUT)",
+        ],
+        "required_externals": [
+            "4.7uH shielded inductor tightly adjacent to SW (pin 5) + 4.7uF-10uF ceramic C_IN and C_OUT",
+            "Tie EN (pin 3) to VIN for auto-enable; add solid B.Cu GND copper pour for low-EMI return current",
+        ],
+        "design_gotchas": [
+            "Keep the VIN -> C_IN -> GND and SW -> L1 -> C_OUT loops as tight as possible.",
+            "Keep sensitive sensor/I2C traces outside the L1 inductor magnetic keepout zone.",
+        ],
+    },
+    "inductor_4x4": {
+        "operating_voltage": "Up to 2A DC saturation current (4.7uH shielded SMD power inductor)",
+        "abs_max_voltage": "N/A (passive magnetic component)",
+        "key_specs": [
+            "4x4mm SMD power inductor for 500kHz-2MHz buck/boost converters",
+        ],
+        "required_externals": [
+            "Place tightly adjacent to switching regulator SW pin and output capacitor C_OUT",
+        ],
+        "design_gotchas": [
+            "Magnetic flux radiates around and beneath the inductor: keep sensitive FB, analog, I2C, SPI, and clock traces out of the inductor keepout zone on both F.Cu and B.Cu.",
         ],
     },
     "usb_c_power_6p": {
