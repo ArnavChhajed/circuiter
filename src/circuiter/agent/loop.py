@@ -169,7 +169,10 @@ class CircuitAgent:
         is_local_lora = getattr(self.provider, "provider_name", "") == "local_lora"
         if is_local_lora:
             mem_prefix = f"{user_memory_context}\n\n" if user_memory_context else ""
-            user_prompt = f"{mem_prefix}Design a new PCB:\n\n{prompt}"
+            ds_ctx = build_rag_context(prompt, top_k=3)
+            user_prompt = f"{mem_prefix}Design a new PCB:\n\n{prompt}" + (
+                f"\n\n{ds_ctx}" if ds_ctx else ""
+            )
         else:
             effective_prompt = prompt
             if user_memory_context and getattr(self.provider, "provider_name", "") == "demo":

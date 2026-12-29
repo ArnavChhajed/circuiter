@@ -198,13 +198,22 @@ SYNTHETIC_SEEDS: list[SyntheticSeedSpec] = [
 ]
 
 
-def get_all_synthetic_seeds(*, include_expanded: bool = True) -> list[SyntheticSeedSpec]:
-    """Return core synthetic seeds, optionally combined with the 50+ expanded multi-domain seeds."""
+def get_all_synthetic_seeds(
+    *,
+    include_expanded: bool = True,
+    include_eval_boards: Optional[bool] = None,
+) -> list[SyntheticSeedSpec]:
+    """Return core synthetic seeds, optionally combined with expanded & vendor EVM seeds."""
     seeds = list(SYNTHETIC_SEEDS)
     if include_expanded:
         from circuiter.data.expanded_seeds import build_expanded_synthetic_seeds
 
         seeds.extend(build_expanded_synthetic_seeds())
+    use_evms = include_expanded if include_eval_boards is None else include_eval_boards
+    if use_evms:
+        from circuiter.data.eval_board_seeds import get_eval_board_seeds
+
+        seeds.extend(get_eval_board_seeds())
     return seeds
 
 
@@ -244,9 +253,12 @@ def generate_synthetic_dataset(
     out_sft_jsonl: Optional[str | Path] = None,
     seeds: Optional[list[SyntheticSeedSpec]] = None,
     include_expanded: bool = False,
+    include_datasheet_context: bool = True,
     require_kicad: bool = True,
 ) -> SyntheticGenerationReport:
     """Execute synthetic design/edit seeds, filter by 0 ERC / 0 DRC / 0 datasheet errors, and write JSONL."""
+    from circuiter.parts.datasheet_rag import build_rag_context
+
     seed_list = list(seeds if seeds is not None else get_all_synthetic_seeds(include_expanded=include_expanded))
     trace_path = Path(out_trace_jsonl)
     trace_path.parent.mkdir(parents=True, exist_ok=True)
@@ -325,6 +337,10 @@ def generate_synthetic_dataset(
                     )
                 else:
                     user_msg = f"Design a new PCB:\n\n{rec.prompt}"
+                if include_datasheet_context:
+                    ds_ctx = build_rag_context(rec.prompt, top_k=3)
+                    if ds_ctx:
+                        user_msg = f"{user_msg}\n\n{ds_ctx}"
                 sft_obj: dict[str, Any] = {
                     "messages": [
                         {"role": "system", "content": COMPACT_SYSTEM_PROMPT},

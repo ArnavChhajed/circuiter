@@ -23,16 +23,16 @@ BOARD_ORIGIN_Y_MM = 100.0
 
 
 def _component_half_extents(comp: ComponentSpec) -> tuple[float, float]:
-    """Estimate half-width and half-height (mm) around the component's pads."""
+    """Estimate half-width and half-height (mm) matching generator.py's KiCad courtyard."""
     if comp.pads:
         hx = max(abs(p.x_mm) + max(p.width_mm, p.height_mm) / 2.0 for p in comp.pads) + 0.8
         hy = max(abs(p.y_mm) + max(p.width_mm, p.height_mm) / 2.0 for p in comp.pads) + 0.8
-        return max(hx, 2.0), max(hy, 2.0)
+        return max(hx, 1.8), max(hy, 1.6)
 
     n = len(comp.pins)
     fp = comp.footprint.upper()
     if n == 2:
-        return 2.0, 1.4
+        return 1.9, 1.35
     if n in {3, 4} and "SOT-223" in fp:
         return 3.8, 4.4
     if n == 3:
@@ -53,7 +53,7 @@ def _boxes_overlap(
     by: float,
     bhx: float,
     bhy: float,
-    clearance_mm: float = 1.5,
+    clearance_mm: float = 0.85,
 ) -> bool:
     return (
         abs(ax - bx) < (ahx + bhx + clearance_mm)
@@ -93,17 +93,18 @@ def _find_free_slot(
     placed: list[tuple[float, float, float, float]],
     board_w: float,
     board_h: float,
-    clearance_mm: float = 1.5,
+    clearance_mm: float = 0.85,
 ) -> tuple[float, float]:
     """Spiral outward from (target_x, target_y) until a collision-free slot inside the board is found."""
     tx, ty = _clamp_to_board(target_x, target_y, hx, hy, board_w, board_h)
     if not any(_boxes_overlap(tx, ty, hx, hy, px, py, phx, phy, clearance_mm) for px, py, phx, phy in placed):
         return tx, ty
 
-    step = 2.0
-    for ring in range(1, 35):
+    # Fine 1.0 mm rings keep decoupling caps & switching hot-loops tightly packed instead of jumping 2-4 mm away
+    step = 1.0
+    for ring in range(1, 60):
         radius = ring * step
-        for angle_deg in range(0, 360, 30):
+        for angle_deg in range(0, 360, 20):
             rad = math.radians(angle_deg)
             cand_x, cand_y = _clamp_to_board(
                 tx + radius * math.cos(rad),
@@ -120,7 +121,7 @@ def _find_free_slot(
                 return cand_x, cand_y
 
     # Fallback: sweep board grid at decreasing clearance before giving up
-    for clr, grid_step in ((clearance_mm, 1.5), (0.5, 1.0), (0.1, 1.0)):
+    for clr, grid_step in ((clearance_mm, 1.2), (0.45, 0.9), (0.15, 0.8)):
         min_x = BOARD_ORIGIN_X_MM + hx + 1.2
         max_x = BOARD_ORIGIN_X_MM + board_w - hx - 1.2
         min_y = BOARD_ORIGIN_Y_MM + hy + 1.2
@@ -140,15 +141,34 @@ def _find_free_slot(
     return tx, ty
 
 
+_SW_NET_NAMES = {"SW", "LX", "PH", "SWITCH", "BOOT", "BST", "VBST", "SW_NODE"}
+_FB_NET_NAMES = {"FB", "VFB", "VSENSE", "FEEDBACK", "ADJ", "COMP", "VADJ"}
+_GND_NET_NAMES = {"GND", "AGND", "DGND", "PGND", "VSS"}
+
+
+def _build_comp_nets(ir: CircuitIR) -> dict[str, set[str]]:
+    """Map each component ref -> set of uppercase net names it connects to."""
+    comp_nets: dict[str, set[str]] = {}
+    for net in ir.nets:
+        n_up = net.name.strip().upper()
+        for ep in net.endpoints:
+            comp_nets.setdefault(ep.ref, set()).add(n_up)
+    return comp_nets
+
+
 def auto_place_board(
     ir: CircuitIR,
     *,
     force: bool = False,
-    clearance_mm: float = 1.2,
+    clearance_mm: float = 1.0,
 ) -> CircuitIR:
-    """Return a copy of `ir` with rule-based, collision-free (x_mm, y_mm) placements.
+    """Return a copy of `ir` with tight, EMI-aware, collision-free (x_mm, y_mm) placements.
 
-    Components that already have explicit `x_mm`/`y_mm` are preserved unless `force=True`.
+    - Switching-regulator hot-loop components (C_IN, inductor L*, catch diode, C_BOOT, C_OUT)
+      are tightly clustered around the regulator to minimize high-di/dt EMI loop area.
+    - Feedback dividers (FB/VSENSE/ADJ) are placed on the quiet opposite side away from L*.
+    - Unhinted passives are attracted to the centroid of their connected placed neighbors.
+    - Components that already have explicit `x_mm`/`y_mm` are preserved unless `force=True`.
     """
     out = ir.model_copy(deep=True)
     bw = out.board.width_mm
@@ -156,8 +176,12 @@ def auto_place_board(
     cx_mid = BOARD_ORIGIN_X_MM + bw / 2.0
     cy_mid = BOARD_ORIGIN_Y_MM + bh / 2.0
 
+    comp_nets = _build_comp_nets(out)
+
     placed_boxes: list[tuple[float, float, float, float]] = []
     placed_coords: dict[str, tuple[float, float]] = {}
+    placed_extents: dict[str, tuple[float, float]] = {}
+    comp_pin_counts: dict[str, int] = {c.ref: len(c.pins) for c in out.components}
 
     # Reserve corner/mechanical mounting hole keepouts before placing components
     for mh in out.board.mounting_holes:
@@ -167,12 +191,24 @@ def auto_place_board(
     # Preserve pre-placed components when force=False
     remaining: list[ComponentSpec] = []
     for comp in out.components:
+        hx, hy = _component_half_extents(comp)
         if not force and comp.x_mm is not None and comp.y_mm is not None:
-            hx, hy = _component_half_extents(comp)
             placed_boxes.append((comp.x_mm, comp.y_mm, hx, hy))
             placed_coords[comp.ref] = (comp.x_mm, comp.y_mm)
+            placed_extents[comp.ref] = (hx, hy)
         else:
             remaining.append(comp)
+
+    def _is_inductor(comp: ComponentSpec) -> bool:
+        return comp.ref.upper().startswith("L") or comp.category.lower() == "inductor"
+
+    def _is_hot_loop(comp: ComponentSpec) -> bool:
+        nets = comp_nets.get(comp.ref, set())
+        return bool(nets & _SW_NET_NAMES) or _is_inductor(comp)
+
+    def _is_feedback_passive(comp: ComponentSpec) -> bool:
+        nets = comp_nets.get(comp.ref, set())
+        return bool(nets & _FB_NET_NAMES) and comp.category.lower() not in {"regulator", "mcu", "ic"}
 
     def _priority(comp: ComponentSpec) -> int:
         hint = (comp.placement_hint or "").lower()
@@ -183,51 +219,103 @@ def auto_place_board(
             return 1
         if cat == "regulator":
             return 2
-        if "away_from_regulator" in hint or cat == "sensor":
+        # Place switching inductor & hot-loop passives right after the regulator so they get the tightest slots
+        if _is_inductor(comp):
             return 3
-        if hint.startswith("near:"):
+        if _is_hot_loop(comp):
             return 4
-        return 5
+        if "away_from_regulator" in hint or cat == "sensor":
+            return 5
+        if _is_feedback_passive(comp):
+            return 6
+        if hint.startswith("near:"):
+            return 7
+        return 8
 
     remaining.sort(key=lambda c: (_priority(c), c.ref))
 
     regulator_pos: Optional[tuple[float, float]] = None
+    regulator_ref: Optional[str] = None
+    inductor_pos: Optional[tuple[float, float]] = None
 
     for comp in remaining:
         hx, hy = _component_half_extents(comp)
         hint = (comp.placement_hint or "").lower()
         cat = comp.category.lower()
+        nets = comp_nets.get(comp.ref, set())
+        comp_clearance = clearance_mm
 
         if "bottom_edge" in hint or cat == "connector":
-            tx, ty = cx_mid, BOARD_ORIGIN_Y_MM + bh - hy - 2.5
+            tx, ty = cx_mid, BOARD_ORIGIN_Y_MM + bh - hy - 2.2
         elif "top_edge" in hint or "antenna" in hint or cat == "mcu":
-            tx, ty = cx_mid, BOARD_ORIGIN_Y_MM + hy + 3.0
+            tx, ty = cx_mid, BOARD_ORIGIN_Y_MM + hy + 2.6
         elif cat == "regulator":
             # Place near bottom-left close to power input connector
-            tx, ty = BOARD_ORIGIN_X_MM + bw * 0.25, BOARD_ORIGIN_Y_MM + bh * 0.65
+            tx, ty = BOARD_ORIGIN_X_MM + bw * 0.28, BOARD_ORIGIN_Y_MM + bh * 0.62
+        elif _is_inductor(comp) and regulator_pos is not None:
+            # Place switching inductor tightly to the right of the regulator (minimal SW hot-loop)
+            reg_hx = placed_extents.get(regulator_ref or "", (2.5, 2.5))[0]
+            tx = regulator_pos[0] + reg_hx + hx + 1.1
+            ty = regulator_pos[1]
+            comp_clearance = min(clearance_mm, 0.95)
+        elif _is_hot_loop(comp) and regulator_pos is not None:
+            # Catch diode / bootstrap cap tucked right between regulator and inductor
+            anchor_x = (regulator_pos[0] + inductor_pos[0]) / 2.0 if inductor_pos else regulator_pos[0] + hx + 1.5
+            anchor_y = regulator_pos[1] + hy + 2.4
+            tx, ty = anchor_x, anchor_y
+            comp_clearance = min(clearance_mm, 0.95)
+        elif _is_feedback_passive(comp) and regulator_pos is not None:
+            # Keep high-impedance feedback divider on the quiet opposite side of regulator away from L1
+            reg_hx = placed_extents.get(regulator_ref or "", (2.5, 2.5))[0]
+            if inductor_pos is not None and inductor_pos[0] >= regulator_pos[0]:
+                tx = regulator_pos[0] - reg_hx - hx - 1.3
+            else:
+                tx = regulator_pos[0] + reg_hx + hx + 1.3
+            ty = regulator_pos[1] - 1.5
+            comp_clearance = min(clearance_mm, 0.95)
         elif "away_from_regulator" in hint or cat == "sensor":
-            # Place on the opposite side of the board from the regulator
+            # Place on the opposite side of the board from the regulator & switching inductor
             if regulator_pos is not None and regulator_pos[0] < cx_mid:
                 tx = BOARD_ORIGIN_X_MM + bw * 0.78
             else:
                 tx = BOARD_ORIGIN_X_MM + bw * 0.22
-            ty = BOARD_ORIGIN_Y_MM + bh * 0.45
+            ty = BOARD_ORIGIN_Y_MM + bh * 0.42
         elif hint.startswith("near:"):
             target_ref = (comp.placement_hint or "").split(":", 1)[1].strip()
             if target_ref in placed_coords:
                 rx, ry = placed_coords[target_ref]
-                tx, ty = rx + hx + 3.0, ry
+                thx = placed_extents.get(target_ref, (2.0, 2.0))[0]
+                # Leave a clean pin-escape channel next to high-pin-count ICs/MCUs while packing tightly next to power ICs
+                is_dense_ic = comp_pin_counts.get(target_ref, 0) > 6
+                gap = 1.2 if is_dense_ic else 0.9
+                tx, ty = rx + thx + hx + gap, ry
+                comp_clearance = 1.15 if is_dense_ic else min(clearance_mm, 0.85)
             else:
                 tx, ty = cx_mid, cy_mid
         else:
-            tx, ty = cx_mid, cy_mid
+            # Net-connectivity attraction: pull passives tightly next to their connected placed neighbors
+            sig_nets = {n for n in nets if n not in _GND_NET_NAMES}
+            neighbor_pts: list[tuple[float, float]] = []
+            for other_ref, (ox, oy) in placed_coords.items():
+                if comp_nets.get(other_ref, set()) & sig_nets:
+                    neighbor_pts.append((ox, oy))
+            if neighbor_pts:
+                tx = sum(p[0] for p in neighbor_pts) / len(neighbor_pts)
+                ty = sum(p[1] for p in neighbor_pts) / len(neighbor_pts)
+                comp_clearance = min(clearance_mm, 0.80)
+            else:
+                tx, ty = cx_mid, cy_mid
 
-        px, py = _find_free_slot(tx, ty, hx, hy, placed_boxes, bw, bh, clearance_mm=clearance_mm)
+        px, py = _find_free_slot(tx, ty, hx, hy, placed_boxes, bw, bh, clearance_mm=comp_clearance)
         comp.x_mm = px
         comp.y_mm = py
         placed_boxes.append((px, py, hx, hy))
         placed_coords[comp.ref] = (px, py)
+        placed_extents[comp.ref] = (hx, hy)
         if cat == "regulator":
             regulator_pos = (px, py)
+            regulator_ref = comp.ref
+        if _is_inductor(comp):
+            inductor_pos = (px, py)
 
     return out
